@@ -1,0 +1,7 @@
+{
+  "identifier": "windows-snap",
+  "description": "Windows 11 native maximize hit testing",
+  "platforms": ["windows"],
+  "windows": ["*"],
+  "permissions": ["snap-layout:default"]
+}

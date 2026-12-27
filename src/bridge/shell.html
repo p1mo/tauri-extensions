@@ -1,0 +1,147 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Native</title>
+<style>
+html,body { margin:0; height:100%; background:#101418; overflow:hidden }
+#frame { width:100%; height:100%; display:block; object-fit:fill; user-select:none;
+  touch-action:none; outline:none; -webkit-user-drag:none }
+.native-region { position:fixed; padding:0; border:0; background:transparent }
+button.native-region:hover, button.native-region:focus-visible { background:#ffffff26; cursor:pointer }
+button.native-region:active { background:#0003 }
+.native-region[window-action=close]:hover { background:#ff334477 }
+#error { position:fixed; bottom:0; color:white; background:#842d38; font:14px system-ui; pointer-events:none }
+</style>
+</head>
+<body>
+<img id="frame" tabindex="0" alt="" draggable="false">
+<output id="error" role="alert"></output>
+<script>
+(() => {
+  const id = __WINDOW_ID__;
+  const path = encodeURIComponent(id);
+  const img = document.getElementById("frame");
+  const error = document.getElementById("error");
+  function report(err) {
+    error.textContent = String(err);
+    console.error(err);
+  }
+  // naturalWidth can be zero while a replacement PNG is being decoded.
+  // Map input to the last displayed frame until the replacement finishes.
+  let frameWidth = 0, frameHeight = 0;
+  let revision = 0, regionKey = "";
+  img.addEventListener("load", async () => {
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    frameWidth = img.naturalWidth;
+    frameHeight = img.naturalHeight;
+    const current = revision;
+    try {
+      const response = await fetch("/regions/" + path, {cache:"no-store"});
+      const regions = await response.json();
+      if (current !== revision || !Array.isArray(regions)) return;
+      const key = JSON.stringify([regions,frameWidth,frameHeight]);
+      if (key === regionKey) return;
+      regionKey = key;
+      document.querySelectorAll(".native-region").forEach(el => el.remove());
+      for (const [action,x,y,w,h] of regions.reverse()) {
+        const drag = action === "drag";
+        const el = document.createElement(drag ? "div" : "button");
+        el.className = "native-region";
+        if (drag) el.setAttribute("window-drag","");
+        else {
+          if (action === "snap") el.setAttribute("snaplayouts","");
+          else el.setAttribute("window-action",action);
+          el.setAttribute("aria-label",action === "snap" ? "Window layouts" : action);
+        }
+        Object.assign(el.style, {
+          left:100*x/frameWidth+"%",top:100*y/frameHeight+"%",
+          width:100*w/frameWidth+"%",height:100*h/frameHeight+"%"
+        });
+        document.body.append(el);
+      }
+    } catch (err) { report(err); }
+  });
+  function paint() {
+    img.src = "/frame/" + path + "?revision=" + (++revision);
+  }
+  // Serialize input. Collapse only adjacent moves so a slow frame never
+  // reorders a press, release, scroll or keystroke.
+  const queue = [];
+  let running = false;
+  async function send(command,args) {
+    if (args.phase === "move" && queue.at(-1)?.args.phase === "move") queue.pop();
+    queue.push({command,args});
+    if (running) return;
+    running = true;
+    while (queue.length) {
+      const item = queue.shift();
+      try {
+        await window.__TAURI_INTERNALS__.invoke("plugin:tauri-extensions|" + item.command,item.args);
+        error.textContent = "";
+        paint();
+      } catch (err) { report(err); }
+    }
+    running = false;
+  }
+  let active = null;
+  function pointer(phase,ev,dy=0) {
+    const rect = img.getBoundingClientRect();
+    if (!frameWidth || !frameHeight || !rect.width || !rect.height) return;
+    const x = ev ? (ev.clientX-rect.left)*frameWidth/rect.width : -1;
+    const y = ev ? (ev.clientY-rect.top)*frameHeight/rect.height : -1;
+    send("pointer",{id,x,y,phase,dy});
+  }
+  img.addEventListener("pointerdown",ev => {
+    if (!ev.isPrimary || ev.button !== 0 || active !== null) return;
+    ev.preventDefault();
+    img.focus({preventScroll:true});
+    active = ev.pointerId;
+    img.setPointerCapture(active);
+    pointer("down",ev);
+  });
+  img.addEventListener("pointermove",ev => {
+    if (ev.isPrimary && (active === null || active === ev.pointerId)) pointer("move",ev);
+  });
+  img.addEventListener("pointerup",ev => {
+    if (ev.pointerId !== active) return;
+    active = null;
+    pointer("up",ev);
+  });
+  function cancel() {
+    if (active !== null) pointer("up",null);
+    else pointer("move",null);
+    active = null;
+  }
+  for (const kind of ["pointercancel","lostpointercapture"]) {
+    img.addEventListener(kind,ev => { if (ev.pointerId === active) cancel(); });
+  }
+  img.addEventListener("pointerleave",() => { if (active === null) pointer("move",null); });
+  window.addEventListener("blur",cancel);
+  img.addEventListener("wheel",ev => {
+    ev.preventDefault();
+    pointer("scroll",ev,ev.deltaY*(ev.deltaMode === 1 ? 36 : ev.deltaMode === 2 ? innerHeight : 1));
+  },{passive:false});
+  window.addEventListener("keydown",ev => {
+    if ((ev.target !== img && ev.target !== document.body) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.key === "Tab" || ev.key === " " || ev.key.startsWith("Arrow")) ev.preventDefault();
+    send("key",{id,key:ev.key});
+  });
+  let timer, since = 0;
+  addEventListener("resize",() => { clearTimeout(timer); timer = setTimeout(paint,80); });
+  async function poll() {
+    try {
+      const response = await fetch("/events?since=" + since,{cache:"no-store"});
+      const body = await response.json();
+      since = body.cursor;
+      if (body.events.length) paint();
+    } catch (err) { console.warn(err); }
+    setTimeout(poll,150);
+  }
+  paint();
+  poll();
+})();
+</script>
+</body>
+</html>
