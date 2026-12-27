@@ -20,24 +20,24 @@ all = { level = "warn", priority = -1 }
 
 [features]
 default = ["router", "windows", "themes", "templates", "native-ui"]
-router = []
-windows = ["dep:bincode"]
-themes = []
+router = ["dep:serde"]
+windows = ["dep:serde", "dep:bincode"]
+themes = ["dep:serde"]
 themes-github = ["themes", "dep:reqwest"]
-templates = ["dep:handlebars", "dep:walkdir"]
+templates = ["dep:serde", "dep:handlebars", "dep:walkdir"]
 native-ui = ["windows", "dep:taffy", "dep:tiny-skia", "dep:fontdue", "dep:png"]
 native-window = ["native-ui", "dep:winit", "dep:softbuffer"]
-webview = ["router", "windows", "dep:tauri", "dep:tauri-plugin"]
+webview = ["dep:url", "router", "windows", "dep:tauri", "dep:tauri-plugin"]
 # Portable superset. `webview` and `native-window` need system libraries
 # (WebKitGTK, X11/Wayland headers) and are intentionally not pulled in here.
 all = ["router", "windows", "themes", "themes-github", "templates", "native-ui"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde = { optional = true, version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 percent-encoding = "2"
-url = "2"
+url = { version = "2", optional = true }
 
 bincode = { version = "2", features = ["derive"], optional = true }
 

@@ -12,7 +12,9 @@
 
 #[cfg(feature = "native-ui")]
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+#[cfg(feature = "native-ui")]
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 
 use serde::{Deserialize, Serialize};

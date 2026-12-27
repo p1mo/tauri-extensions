@@ -503,6 +503,7 @@ fn native_scheme(
     None
 }
 
+#[cfg(feature = "native-ui")]
 fn bytes_response(status: u16, mime: &str, body: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
     tauri::http::Response::builder()
         .status(status)
@@ -574,85 +575,100 @@ fn fallback_response(status: u16, body: &[u8]) -> tauri::http::Response<Vec<u8>>
 }
 
 fn remember_window_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) -> Result<()> {
-    let tauri::RunEvent::WindowEvent { label, event } = event else {
+    let tauri::RunEvent::WindowEvent { label, event, .. } = event else {
         return Ok(());
     };
     let Some(state) = app.try_state::<PluginState>() else {
         return Ok(());
     };
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| Error::Persist("window state lock poisoned".into()))?;
-    let scale = app
-        .get_webview_window(label)
-        .and_then(|window| window.scale_factor().ok())
+    let session = app.try_state::<Session>();
+    let save_patch = |patch: Option<WindowStatePatch>| -> Result<()> {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| Error::Persist("window state lock poisoned".into()))?;
+        if let Some(patch) = patch {
+            store.update(label, patch);
+        }
+        store.save()
+    };
+    match event {
+        tauri::WindowEvent::Destroyed => {
+            // CloseRequested can be canceled by the application.
+            if let Some(session) = session {
+                session.note_closed(label)?;
+            }
+            return Ok(());
+        }
+        tauri::WindowEvent::CloseRequested { .. } => return save_patch(None),
+        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {}
+        _ => return Ok(()),
+    }
+    let mut patch = WindowStatePatch::default();
+    let window = app.get_webview_window(label);
+    let scale = window
+        .as_ref()
+        .and_then(|w| w.scale_factor().ok())
         .unwrap_or(1.0);
-    let maximized = app
-        .get_webview_window(label)
-        .and_then(|window| window.is_maximized().ok())
-        .unwrap_or(false);
+    patch.maximized = window.as_ref().and_then(|w| w.is_maximized().ok());
     match event {
         tauri::WindowEvent::Moved(position) => {
             let logical = position.to_logical::<f64>(scale);
-            store.update(
-                label,
-                WindowStatePatch {
-                    x: Some(logical.x.round() as i32),
-                    y: Some(logical.y.round() as i32),
-                    maximized: Some(maximized),
-                    ..WindowStatePatch::default()
-                },
-            );
-            store.save()?;
+            let x = logical.x.round() as i32;
+            let y = logical.y.round() as i32;
+            patch.x = Some(x);
+            patch.y = Some(y);
+            if let Some(session) = session {
+                let _ = session.set_position(label, x, y);
+            }
         }
         tauri::WindowEvent::Resized(size) => {
-            let logical = size.to_logical::<f64>(scale);
-            let width = logical.x.round().max(1.0) as u32;
-            let height = logical.y.round().max(1.0) as u32;
-            store.update(
-                label,
-                WindowStatePatch {
-                    width: Some(width),
-                    height: Some(height),
-                    maximized: Some(maximized),
-                    ..WindowStatePatch::default()
-                },
-            );
-            store.save()?;
+            let Some((width, height)) = logical_dimensions(*size, scale) else {
+                return Ok(());
+            };
+            patch.width = Some(width);
+            patch.height = Some(height);
+            if let Some(session) = session {
+                let _ = session.resize(label, width as f32, height as f32);
+            }
         }
-        tauri::WindowEvent::CloseRequested { .. } => {
-            store.save()?;
-        }
-        _ => {}
+        _ => return Ok(()),
     }
-    sync_session(app, label, event);
-    Ok(())
+    save_patch(Some(patch))
 }
 
-fn sync_session<R: Runtime>(app: &AppHandle<R>, label: &str, event: &tauri::WindowEvent) {
-    let Some(session) = app.try_state::<Session>() else {
-        return;
-    };
-    let session = session.inner().clone();
-    let scale = app
-        .get_webview_window(label)
-        .and_then(|window| window.scale_factor().ok())
-        .unwrap_or(1.0);
-    match event {
-        tauri::WindowEvent::Moved(position) => {
-            let logical = position.to_logical::<f64>(scale);
-            let _ = session.set_position(label, logical.x.round() as i32, logical.y.round() as i32);
-        }
-        tauri::WindowEvent::Resized(size) => {
-            let logical = size.to_logical::<f64>(scale);
-            let width = logical.x.round().max(1.0) as f32;
-            let height = logical.y.round().max(1.0) as f32;
-            let _ = session.resize(label, width, height);
-        }
-        tauri::WindowEvent::CloseRequested { .. } => {
-            let _ = session.note_closed(label);
-        }
-        _ => {}
+fn logical_dimensions(size: tauri::PhysicalSize<u32>, scale: f64) -> Option<(u32, u32)> {
+    // A minimized window can report zero area. Keep its last usable size.
+    if size.width == 0 || size.height == 0 {
+        return None;
+    }
+    let logical = size.to_logical::<f64>(scale);
+    Some((
+        logical.width.round().max(1.0) as u32,
+        logical.height.round().max(1.0) as u32,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::logical_dimensions;
+    use tauri::PhysicalSize;
+
+    #[test]
+    fn resize_preserves_axes_and_rounds_at_display_scale() {
+        assert_eq!(
+            logical_dimensions(PhysicalSize::new(1601, 900), 2.0),
+            Some((801, 450))
+        );
+        assert_eq!(
+            logical_dimensions(PhysicalSize::new(1, 3), 3.0),
+            Some((1, 1))
+        );
+    }
+
+    #[test]
+    fn zero_area_does_not_replace_restorable_dimensions() {
+        assert_eq!(logical_dimensions(PhysicalSize::new(0, 900), 2.0), None);
+        assert_eq!(logical_dimensions(PhysicalSize::new(800, 0), 2.0), None);
     }
 }

@@ -1,5 +1,6 @@
 //! Crate-wide error type.
 
+#[cfg(any(feature = "themes", feature = "templates"))]
 use std::fmt;
 
 /// Library result alias.
