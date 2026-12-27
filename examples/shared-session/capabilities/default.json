@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Home, Desk, and Notes may open windows and share events.",
+  "windows": ["*"],
+  "permissions": ["core:default", "tauri-extensions:default"]
+}

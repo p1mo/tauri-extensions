@@ -1,299 +1,391 @@
-use std::sync::Mutex;
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::OnceLock;
+//! JSON color themes for WebView injection.
+//!
+//! Two file shapes are accepted:
+//!
+//! ```json
+//! { "--bg": "#101418", "--fg": "#e7ece8" }
+//! ```
+//!
+//! ```json
+//! [{ "name": "--bg", "value": "#101418" }]
+//! ```
+//!
+//! Values are validated before they are turned into CSS or JavaScript so a
+//! theme file cannot break out of a `setProperty` string.
+
+mod github;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::Value;
 
-use tauri::webview;
-use tauri::App;
-use tauri::AppHandle;
-use tauri::Error;
-use tauri::Result;
-use tauri::Builder;
-use tauri::Manager;
-use tauri::Runtime;
-use tauri::WebviewUrl;
-use tauri::WebviewWindow;
+pub use github::{
+    contents_url, parse_rate_limit, parse_theme_listing, rate_limit_url, GithubContent,
+    GithubThemeSource, RateLimit,
+};
 
-use tauri::plugin::Builder as PluginBuilder;
-use tauri::plugin::TauriPlugin;
+use crate::error::{Error, Result};
 
-use tauri::utils::config::WindowConfig;
+/// One named palette.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Theme {
+    /// Theme name, usually the file stem.
+    pub name: String,
+    /// CSS custom properties (`--token`) and their validated values.
+    pub colors: BTreeMap<String, String>,
+}
 
-
-
-mod github_adapter;
-
-
-
-static THEME_MANAGER: OnceLock<Mutex<Themes>> = OnceLock::new();
-
-
-
-
-
-type Colors = Vec<ColorItem>;
-
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize)]
 struct ColorItem {
     name: String,
     value: String,
 }
 
-pub type ThemeList = HashMap<String, PathBuf>;
-
-#[derive(Debug, Clone)]
-pub struct Themes {
-    list: ThemeList,
-    pub default: String,
-    internal_dir: String,
-    user_dir: Option<String>,
-}
-
-impl Themes {
-
-    pub fn new(default: String, internal_dir: String) -> Self {
-        Self {
-            list: ThemeList::new(),
-            default,
-            internal_dir,
-            user_dir: None,
-        }
-    }
-
-    pub fn add(&mut self, theme_name: String, file_path: PathBuf) {
-        self.list.insert(theme_name, file_path);
-    }
-    
-    pub fn add_many(&mut self, items: ThemeList) {
-        self.list.extend(items);
-    }
-
-    pub fn get(&self, theme_name: &str) -> Option<&PathBuf> {
-        self.list.get(theme_name)
-    }
-
-    pub fn get_many<'a>(&'a self, theme_names: &[String]) -> Vec<Option<&'a PathBuf>> {
-        theme_names.iter().map(|name| self.list.get(name)).collect()
-    }
-
-    pub fn remove(&mut self, theme_name: &str) {
-        self.list.remove(theme_name);
-    }
-
-    pub fn remove_many(&mut self, theme_names: &[String]) {
-        for name in theme_names {
-            self.list.remove(name);
-        }
-    }
-
-    pub fn reload(&mut self) -> std::io::Result<()> {
-        self.list.clear();
-        let internal_dir = self.internal_dir.clone();
-        self.load_from_directory(&internal_dir)?;
-        if let Some(user_dir) = &self.user_dir {
-            let user_dir = user_dir.clone();
-            self.load_from_directory(&user_dir)?;
-        }
-    
-        Ok(())
-    }
-
-    pub fn contains(&self, theme_name: &str) -> bool {
-        self.list.contains_key(theme_name)
-    }
-
-    pub fn list(&self) -> ThemeList {
-        self.list.clone()
-    }
-
-    pub fn parse_to_string(&self, theme_name: &str) -> Option<String> {
-        let mut theme_str = String::new();
-        if self.contains(theme_name) {
-            if let Some(path_to_file) = self.get(theme_name) {
-                let colors = self.read_file(path_to_file).unwrap();
-                theme_str += "const root = document.documentElement;\n";
-                for color in colors {
-                    theme_str += &format!("root.style.setProperty('{}', '{}');\n", color.name, color.value)
+impl Theme {
+    /// Parse a theme document.
+    pub fn parse(name: impl Into<String>, json: &str) -> Result<Self> {
+        let name = name.into();
+        let value: Value = serde_json::from_str(json)?;
+        let mut colors = BTreeMap::new();
+        match value {
+            Value::Object(map) => {
+                for (key, item) in map {
+                    let Some(text) = item.as_str() else {
+                        return Err(invalid(&name, format!("'{key}' must be a string")));
+                    };
+                    colors.insert(key, text.to_string());
                 }
-                return Some(theme_str);
+            }
+            Value::Array(_) => {
+                let items: Vec<ColorItem> = serde_json::from_str(json)?;
+                for item in items {
+                    colors.insert(item.name, item.value);
+                }
+            }
+            _ => return Err(invalid(&name, "expected an object or an array")),
+        }
+        let theme = Self { name, colors };
+        theme.validate()?;
+        Ok(theme)
+    }
+
+    /// Validate property names and color values.
+    pub fn validate(&self) -> Result<()> {
+        if self.colors.is_empty() {
+            return Err(invalid(&self.name, "theme has no colors"));
+        }
+        for (name, value) in &self.colors {
+            if !valid_property(name) {
+                return Err(invalid(
+                    &self.name,
+                    format!("property '{name}' must look like --token"),
+                ));
+            }
+            if !valid_color(value) {
+                return Err(invalid(
+                    &self.name,
+                    format!("value of '{name}' is not a safe color"),
+                ));
             }
         }
-        None
+        Ok(())
     }
 
-    fn read_file(&self, file_path: &PathBuf) -> std::io::Result<Colors> {
-        let file_content = std::fs::read_to_string(file_path)?;
-        let themes: Colors = serde_json::from_str(&file_content)?;
-        Ok(themes)
+    /// CSS `:root` block.
+    pub fn to_css(&self) -> Result<String> {
+        self.validate()?;
+        let mut css = String::from(":root {\n");
+        for (name, value) in &self.colors {
+            css.push_str("  ");
+            css.push_str(name);
+            css.push_str(": ");
+            css.push_str(value);
+            css.push_str(";\n");
+        }
+        css.push_str("}\n");
+        Ok(css)
     }
 
-    fn is_valid_theme(&self, file_path: &std::path::Path) -> bool {
-        match std::fs::read_to_string(file_path) {
-            Ok(content) => serde_json::from_str::<serde_json::Value>(&content).is_ok(),
-            Err(_) => false,
+    /// JavaScript that assigns each token on `document.documentElement`.
+    ///
+    /// Names and values are JSON-encoded before interpolation.
+    pub fn to_javascript(&self) -> Result<String> {
+        self.validate()?;
+        let mut js = String::from("(function(){\n  var root = document.documentElement;\n");
+        for (name, value) in &self.colors {
+            let name = serde_json::to_string(name)?;
+            let value = serde_json::to_string(value)?;
+            js.push_str(&format!("  root.style.setProperty({name}, {value});\n"));
+        }
+        js.push_str("})();\n");
+        Ok(js)
+    }
+}
+
+fn invalid(name: &str, reason: impl Into<String>) -> Error {
+    Error::InvalidTheme {
+        name: name.to_string(),
+        reason: reason.into(),
+    }
+}
+
+fn valid_property(name: &str) -> bool {
+    let mut chars = name.chars();
+    if chars.next() != Some('-') || chars.next() != Some('-') {
+        return false;
+    }
+    let rest: String = chars.collect();
+    let mut rest_chars = rest.chars();
+    match rest_chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    rest_chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn valid_color(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty()
+        || value.chars().any(|c| {
+            c.is_control() || matches!(c, ';' | '{' | '}' | '<' | '>' | '\\' | '\'' | '"' | '`')
+        })
+    {
+        return false;
+    }
+    if is_hex(value)
+        || is_named(value)
+        || is_func(value, "rgb")
+        || is_func(value, "rgba")
+        || is_func(value, "hsl")
+        || is_func(value, "hsla")
+    {
+        return true;
+    }
+    if let Some(inner) = value.strip_prefix("var(").and_then(|s| s.strip_suffix(')')) {
+        return valid_property(inner.trim());
+    }
+    false
+}
+
+fn is_hex(value: &str) -> bool {
+    let Some(hex) = value.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 4 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_named(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "transparent"
+            | "black"
+            | "white"
+            | "red"
+            | "green"
+            | "blue"
+            | "gray"
+            | "grey"
+            | "orange"
+            | "yellow"
+            | "teal"
+            | "navy"
+            | "silver"
+    )
+}
+
+fn is_func(value: &str, name: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix(name) else {
+        return false;
+    };
+    let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+        return false;
+    };
+    !inner.is_empty()
+        && inner
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | ',' | '.' | '%' | '/' | '+' | '-'))
+}
+
+/// Loaded themes plus the name applied when a window initializes.
+#[derive(Clone, Debug, Default)]
+pub struct ThemeRegistry {
+    themes: BTreeMap<String, Theme>,
+    default_name: String,
+}
+
+impl ThemeRegistry {
+    /// Registry whose default theme name is `default_name` (it does not have to exist yet).
+    pub fn new(default_name: impl Into<String>) -> Self {
+        Self {
+            themes: BTreeMap::new(),
+            default_name: default_name.into(),
         }
     }
-    
-    fn load_from_directory(&mut self, dir_path: &str) -> std::io::Result<()> {
-        let dir = std::path::Path::new(dir_path);
+
+    /// Insert or replace a theme.
+    pub fn insert(&mut self, theme: Theme) {
+        self.themes.insert(theme.name.clone(), theme);
+    }
+
+    /// Parse and insert.
+    pub fn insert_json(&mut self, name: impl Into<String>, json: &str) -> Result<()> {
+        self.insert(Theme::parse(name, json)?);
+        Ok(())
+    }
+
+    /// Load every `*.json` file in `dir`. Invalid files fail the whole call.
+    /// The theme name is the file stem.
+    pub fn load_dir(&mut self, dir: impl AsRef<Path>) -> Result<usize> {
+        let dir = dir.as_ref();
         if !dir.is_dir() {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Directory not found: ".to_owned() + dir_path));
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("theme directory not found: {}", dir.display()),
+            )));
         }
-        let themes: ThemeList = std::fs::read_dir(dir)?
-            .filter_map(std::io::Result::ok)
-            .filter(|entry| entry.path().is_file())
-            .filter(|entry| self.is_valid_theme(&entry.path()))
-            .filter_map(|entry| {
-                entry.path().file_name()?.to_str().map(|file_name| {
-                    let theme_name = file_name.trim_end_matches(".json").to_string();
-                    (theme_name, entry.path())
-                })
-            })
-            .collect();
-        self.list.extend(themes);
-        Ok(())
-    }
-
-}
-
-
-
-
-
-
-
-
-
-
-
-#[allow(dead_code)]
-pub trait BuilderThemesExt<R: Runtime> {
-    fn use_themes(self, default_theme: &str, internal_dir: &str) -> Self;
-    fn load_themes(self) -> Self;
-}
-
-impl<R: Runtime> BuilderThemesExt<R> for Builder<R> {
-    
-    /// Allow to use themes
-    fn use_themes(self, default_theme: &str, internal_dir: &str) -> Self {
-        THEME_MANAGER.set(Mutex::new(Themes::new(default_theme.to_string(), internal_dir.to_string())));
-        self.load_themes()
-    }
-    
-    /// Load themes
-    fn load_themes(self) -> Self {
-        let mut themes = THEME_MANAGER.get().unwrap().lock().unwrap();
-        themes.reload().unwrap();
-        self
-    }
-
-}
-
-
-
-
-
-
-
-
-
-
-
-
-//
-// Enhance App with a custom create window fn
-//
-#[allow(dead_code)]
-pub trait AppHandleThemesExt<R: Runtime> {
-    fn list_themes(&self) -> ThemeList;
-    fn apply_theme_to_all(&self, theme_name: &str) -> Result<()>;
-}
-
-impl<R: Runtime> AppHandleThemesExt<R> for AppHandle<R> {
-    
-    /// List all available themes
-    fn list_themes(&self) -> ThemeList {
-        let themes = THEME_MANAGER.get().unwrap().lock().unwrap();
-        themes.list()
-    }
-    
-    /// Apply theme to all windows
-    fn apply_theme_to_all(&self, theme_name: &str) -> Result<()> {
-        for (_, win) in self.webview_windows() {
-            win.apply_theme(theme_name)?          
+        let mut count = 0;
+        let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            self.load_file(&path)?;
+            count += 1;
         }
-        Ok(())
+        Ok(count)
     }
 
-}
+    /// Load one JSON file.
+    pub fn load_file(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("theme")
+            .to_string();
+        let json = fs::read_to_string(path)?;
+        self.insert_json(name, &json)
+    }
 
+    /// Drop every theme and load `dir` again.
+    pub fn reload_dir(&mut self, dir: impl AsRef<Path>) -> Result<usize> {
+        self.themes.clear();
+        self.load_dir(dir)
+    }
 
+    /// Default theme name.
+    pub fn default_name(&self) -> &str {
+        &self.default_name
+    }
 
-
-
-
-
-
-
-
-
-
-//
-// Enhance App with a custom create window fn
-//
-#[allow(dead_code)]
-pub trait AppThemesExt<R: Runtime> {
-    fn apply_theme_to_all(&self, theme_name: &str) -> Result<()>;
-}
-
-impl<R: Runtime> AppThemesExt<R> for App<R> {    
-    /// Apply theme to all windows
-    fn apply_theme_to_all(&self, theme_name: &str) -> Result<()> {
-        for (_, win) in self.webview_windows() {
-            win.apply_theme(theme_name)?          
+    /// Change the default theme name. The theme must already be loaded.
+    pub fn set_default(&mut self, name: impl Into<String>) -> Result<()> {
+        let name = name.into();
+        if !self.themes.contains_key(&name) {
+            return Err(Error::ThemeNotFound(name));
         }
+        self.default_name = name;
         Ok(())
+    }
+
+    /// Borrow a theme.
+    pub fn get(&self, name: &str) -> Result<&Theme> {
+        self.themes
+            .get(name)
+            .ok_or_else(|| Error::ThemeNotFound(name.to_string()))
+    }
+
+    /// Borrow the default theme.
+    pub fn default_theme(&self) -> Result<&Theme> {
+        self.get(&self.default_name)
+    }
+
+    /// Sorted theme names.
+    pub fn list(&self) -> Vec<&str> {
+        self.themes.keys().map(String::as_str).collect()
+    }
+
+    /// JavaScript for one theme.
+    pub fn javascript(&self, name: &str) -> Result<String> {
+        self.get(name)?.to_javascript()
+    }
+
+    /// JavaScript for the default theme.
+    pub fn default_javascript(&self) -> Result<String> {
+        self.default_theme()?.to_javascript()
     }
 }
 
-
-
-
-
-
-
-
-
-
-pub trait WebviewWindowThemesExt<R: Runtime> {
-    fn init_theme(&self) -> Result<()>;
-    fn apply_theme(&self, theme_name: &str) -> Result<()>;
+/// Resolve a user theme directory next to an optional override.
+pub fn theme_paths(internal: impl Into<PathBuf>, user: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut paths = vec![internal.into()];
+    if let Some(user) = user {
+        paths.push(user);
+    }
+    paths
 }
 
-impl <R: Runtime> WebviewWindowThemesExt<R> for WebviewWindow<R> {
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    /// Init theme
-    fn init_theme(&self) -> Result<()> {
-        let themes = THEME_MANAGER.get().unwrap().lock().unwrap();
-        let theme_str = themes.parse_to_string(&themes.default).unwrap();
-        self.eval(&format!(r#"(function (){{
-            window.addEventListener('DOMContentLoaded', () => {{
-                {}
-            }})
-        }})();"#, theme_str))?;
-        Ok(())
+    #[test]
+    fn parses_both_shapes_and_escapes_js() {
+        let object = Theme::parse(
+            "dark",
+            r##"{ "--bg": "#101418", "--fg": "rgb(231, 236, 232)" }"##,
+        )
+        .unwrap();
+        assert_eq!(
+            object.colors.get("--bg").map(String::as_str),
+            Some("#101418")
+        );
+        let array = Theme::parse("light", r##"[{"name":"--bg","value":"#ffffff"}]"##).unwrap();
+        let js = array.to_javascript().unwrap();
+        assert!(js.contains(r##"setProperty("--bg", "#ffffff")"##));
+        let css = object.to_css().unwrap();
+        assert!(css.contains("--bg: #101418;"));
     }
 
-    /// Apply theme to window
-    fn apply_theme(&self, theme_name: &str) -> Result<()> {
-        let themes = THEME_MANAGER.get().unwrap().lock().unwrap();
-        let theme_str = themes.parse_to_string(theme_name).unwrap();
-        self.eval(&format!(r#"(function (){{
-            {}
-        }})();"#, theme_str))?;
-        Ok(())
+    #[test]
+    fn rejects_injection_and_bad_names() {
+        let err = Theme::parse(
+            "evil",
+            r##"{ "--bg": "#fff; } body { background: url(http://evil)" }"##,
+        );
+        assert!(matches!(err, Err(Error::InvalidTheme { .. })));
+        let err = Theme::parse("bad", r##"{ "bg": "#fff" }"##);
+        assert!(matches!(err, Err(Error::InvalidTheme { .. })));
+        let err = Theme::parse("empty", "{}");
+        assert!(matches!(err, Err(Error::InvalidTheme { .. })));
     }
 
+    #[test]
+    fn loads_a_directory_and_tracks_default() {
+        let dir = std::env::temp_dir().join(format!(
+            "themes-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("dark.json"), r##"{ "--bg": "#111111" }"##).unwrap();
+        fs::write(dir.join("notes.txt"), "ignore me").unwrap();
+        let mut registry = ThemeRegistry::new("dark");
+        assert_eq!(registry.load_dir(&dir).unwrap(), 1);
+        assert_eq!(registry.list(), vec!["dark"]);
+        assert!(registry.default_javascript().unwrap().contains("#111111"));
+        assert!(matches!(
+            registry.set_default("missing"),
+            Err(Error::ThemeNotFound(_))
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

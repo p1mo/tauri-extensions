@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Desk</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #101418;
+        --surface: #1c242c;
+        --fg: #e7ece8;
+        --muted: #9aa8a6;
+        --accent: #3d9a8b;
+        --line: #2a363c;
+        --warn: #c4552a;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; }
+      body {
+        background: var(--bg);
+        color: var(--fg);
+        font: 16px/1.45 "Segoe UI", "Helvetica Neue", sans-serif;
+      }
+      main {
+        max-width: 720px;
+        margin: 0 auto;
+        padding: 28px 22px 40px;
+      }
+      p.kicker {
+        margin: 0;
+        font-family: ui-monospace, "IBM Plex Mono", monospace;
+        font-size: 12px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+      h1 {
+        margin: 8px 0 0;
+        font-family: Georgia, "Iowan Old Style", serif;
+        font-size: 44px;
+        font-weight: 560;
+        letter-spacing: -0.03em;
+        line-height: 1;
+      }
+      .lede { margin: 14px 0 0; max-width: 38rem; color: var(--muted); }
+      .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+      button, input {
+        font: inherit;
+        color: var(--fg);
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        min-height: 44px;
+      }
+      button {
+        padding: 0 16px;
+        cursor: pointer;
+      }
+      button.primary { background: var(--accent); color: var(--bg); border-color: transparent; }
+      input { flex: 1 1 180px; padding: 0 12px; }
+      .log {
+        margin-top: 28px;
+        border-top: 1px solid var(--line);
+        padding-top: 16px;
+      }
+      .log h2 {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 500;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      ol {
+        list-style: none;
+        margin: 12px 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      li {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-family: ui-monospace, monospace;
+        font-size: 13px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      li b { color: var(--accent); font-weight: 500; }
+      .warn { color: var(--warn); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p class="kicker">WebView</p>
+      <h1>Desk</h1>
+      <p class="lede">
+        This page is a normal Tauri window. Notes is the other native window.
+        Anything either side emits shows up in the list, including clicks on Home.
+      </p>
+      <div class="row">
+        <button class="primary" id="notes" type="button">Open notes</button>
+        <button id="home" type="button">Show home</button>
+        <input id="message" type="text" placeholder="Ping Home" value="hello from the desk" />
+        <button id="ping" type="button">Send</button>
+      </div>
+      <section class="log">
+        <h2>Shared events</h2>
+        <ol id="events"></ol>
+      </section>
+    </main>
+    <script>
+      const events = document.getElementById("events");
+      function line(text, warn) {
+        const item = document.createElement("li");
+        if (warn) item.className = "warn";
+        item.textContent = text;
+        events.prepend(item);
+        while (events.children.length > 40) events.lastElementChild.remove();
+      }
+      function api() {
+        const tauri = window.__TAURI__;
+        if (tauri && tauri.core && tauri.event) return tauri;
+        return null;
+      }
+      async function invoke(command, args) {
+        const tauri = api();
+        if (!tauri) {
+          line("Open this page from the Tauri app. A browser has no session.", true);
+          return;
+        }
+        try {
+          await tauri.core.invoke("plugin:tauri-extensions|" + command, args);
+        } catch (err) {
+          line(String(err), true);
+        }
+      }
+      document.getElementById("notes").addEventListener("click", () => {
+        invoke("open_native", {
+          scene: "notes",
+          id: "notes",
+          title: "Notes",
+          width: 440,
+          height: 560,
+        });
+      });
+      document.getElementById("home").addEventListener("click", () => {
+        invoke("show_window", { label: "home" });
+      });
+      document.getElementById("ping").addEventListener("click", () => {
+        const message = document.getElementById("message").value;
+        invoke("emit", { name: "ping", payload: { from: "desk", message } });
+      });
+      document.getElementById("message").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") document.getElementById("ping").click();
+      });
+      const tauri = api();
+      if (tauri) {
+        tauri.event.listen("tauri-extensions:event", (event) => {
+          const body = event.payload || {};
+          const origin = body.origin || {};
+          const who = origin.window ? origin.kind + " " + origin.window : origin.kind || "host";
+          line(who + "  " + (body.name || "event") + "  " + JSON.stringify(body.payload));
+        });
+        line("Listening. Clicks on Home arrive here.");
+      } else {
+        line("Tauri is not on this page.", true);
+      }
+    </script>
+  </body>
+</html>

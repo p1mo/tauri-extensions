@@ -1,54 +1,77 @@
 [package]
 name = "tauri-extensions"
-links = "tauri-extensions"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "tauri extensions... themes, templates, router"
+rust-version = "1.81"
+description = "Tauri 2 extensions: WebView windows, a Taffy-based native UI, routing, themes, and templates"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/p1mo/tauri-extensions"
 readme = "README.md"
-keywords = ["themes", "templates", "tauri", "router"]
-categories = ["development-tools"]
+links = "tauri-extensions"
+keywords = ["tauri", "webview", "gui", "taffy", "router"]
+categories = ["gui", "development-tools"]
 authors = ["p1mo <101986259+p1mo@users.noreply.github.com>"]
+exclude = ["target", "examples/output"]
 
 [lints.rust]
-unsafe_code     = "forbid"
-unused          = "allow"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
 
 [features]
-all = ["wins", "enhance", "router", "templates", "themes"]
-wins = []
-enhance = []
+default = ["router", "windows", "themes", "templates", "native-ui"]
 router = []
-templates = ["dep:handlebars","dep:walkdir"]
-themes = ["dep:include_dir"]
-
-[build-dependencies]
-tauri-plugin = { version = "2.0.5", features = [ "build" ] }
+windows = ["dep:bincode"]
+themes = []
+themes-github = ["themes", "dep:reqwest"]
+templates = ["dep:handlebars", "dep:walkdir"]
+native-ui = ["windows", "dep:taffy", "dep:tiny-skia", "dep:fontdue", "dep:png"]
+native-window = ["native-ui", "dep:winit", "dep:softbuffer"]
+webview = ["router", "windows", "dep:tauri", "dep:tauri-plugin"]
+# Portable superset. `webview` and `native-window` need system libraries
+# (WebKitGTK, X11/Wayland headers) and are intentionally not pulled in here.
+all = ["router", "windows", "themes", "themes-github", "templates", "native-ui"]
 
 [dependencies]
-tauri       = { version = "2.3.1", features = [ "unstable" ] }
-tauri-runtime = "2.4.0"
-# Tauri Plugins
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+percent-encoding = "2"
+url = "2"
 
+bincode = { version = "2", features = ["derive"], optional = true }
 
-# Other Deps
-serde       = { version = "1.0.201", features = ["derive"] }
-serde_json  = "1.0.117"
-thiserror   = "2.0.12"
-bincode     = "2.0.1"
-futures-util = "0.3.31"
+handlebars = { version = "6", optional = true }
+walkdir = { version = "2", optional = true }
 
-percent-encoding = "2.3.1"
-url = { version = "2.5.4", features = ["serde"] }
-reqwest = { version = "0.13.1", features = ["blocking", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"], optional = true }
 
-futures = "0.3.30"
-tokio = { version = "1.44.0", features = ["full"] }
+taffy = { version = "0.17", default-features = false, features = ["std", "flexbox", "grid", "block_layout", "taffy_tree"], optional = true }
+tiny-skia = { version = "0.11", optional = true }
+fontdue = { version = "0.9", optional = true }
+png = { version = "0.17", optional = true }
 
-# Themes
-include_dir = { version = "0.7.3", optional = true }
+winit = { version = "0.30", optional = true }
+softbuffer = { version = "0.4", optional = true }
 
-# Templates
-handlebars  = { version = "6.3.1", optional = true }
-walkdir = { version = "2.5.0", optional = true }
+tauri = { version = "2.3", optional = true }
+
+[build-dependencies]
+tauri-plugin = { version = "2.0", features = ["build"], optional = true }
+
+[[example]]
+name = "router_demo"
+required-features = ["router"]
+
+[[example]]
+name = "window_state"
+required-features = ["windows"]
+
+[[example]]
+name = "native_counter"
+required-features = ["native-ui"]
+
+[package.metadata.docs.rs]
+all-features = false
+features = ["router", "windows", "themes", "themes-github", "templates", "native-ui"]
+rustdoc-args = ["--cfg", "docsrs"]
