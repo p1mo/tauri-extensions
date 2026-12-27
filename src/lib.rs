@@ -16,7 +16,7 @@
 //!   input, and a real software renderer (`native-ui`). An OS window backend is
 //!   optional (`native-window`) because it needs a display server and system
 //!   headers.
-//! * [`webview`] — Tauri 2 plugin, WebView windows, and the URI
+//! * `webview` — Tauri 2 plugin, WebView windows, and the URI
 //!   scheme bridge (`webview` feature, requires WebKitGTK or the platform
 //!   WebView SDK).
 //!
@@ -54,7 +54,7 @@
 //! ```
 //!
 //! Taffy computes rectangles. It does not draw pixels. Drawing is done by the
-//! software renderer in [`native::render`](crate::native::render).
+//! software renderer in [`native`].
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]

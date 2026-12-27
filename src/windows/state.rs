@@ -10,6 +10,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bincode::{Decode, Encode};
 
@@ -18,6 +19,8 @@ use crate::windows::WindowConfig;
 
 const MAGIC: &[u8; 4] = b"TXW2";
 const VERSION: u32 = 2;
+/// Upper bound on decoded data, so a damaged length cannot exhaust memory.
+const DECODE_LIMIT: usize = 4 * 1024 * 1024;
 
 /// One persisted window.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -146,8 +149,8 @@ impl WindowStateStore {
             config.y = Some(y);
         }
         if let (Some(width), Some(height)) = (state.width, state.height) {
-            config.width = width as f32;
-            config.height = height as f32;
+            config.width = width.max(1) as f32;
+            config.height = height.max(1) as f32;
         }
         if state.maximized {
             config.fullscreen = false;
@@ -170,15 +173,37 @@ impl WindowStateStore {
         let mut bytes = Vec::with_capacity(4 + payload.len());
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&payload);
-        let tmp = self.path.with_extension("tmp");
-        {
-            let mut file = File::create(&tmp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
+        let tmp = temp_path(&self.path);
+        let written = File::create(&tmp)
+            .and_then(|mut file| {
+                file.write_all(&bytes)?;
+                file.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&tmp, &self.path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        std::fs::rename(&tmp, &self.path)?;
-        Ok(())
+        Ok(written?)
     }
+}
+
+/// A sibling of `path` that no other file or concurrent save uses.
+fn temp_path(path: &Path) -> PathBuf {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".{}-{sequence}.tmp", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// Decode a value that must span all of `bytes`.
+fn decode_all<T: Decode<()>>(bytes: &[u8]) -> std::result::Result<T, String> {
+    let config = bincode::config::standard().with_limit::<DECODE_LIMIT>();
+    let (value, read) = bincode::decode_from_slice(bytes, config).map_err(|err| err.to_string())?;
+    if read != bytes.len() {
+        return Err("unexpected data after the records".into());
+    }
+    Ok(value)
 }
 
 fn apply_patch(window: &mut PersistedWindow, patch: &WindowStatePatch) {
@@ -201,9 +226,7 @@ fn apply_patch(window: &mut PersistedWindow, patch: &WindowStatePatch) {
 
 fn decode_windows(bytes: &[u8]) -> Result<Vec<PersistedWindow>> {
     if bytes.starts_with(MAGIC) {
-        let (body, _): (FileBody, usize) =
-            bincode::decode_from_slice(&bytes[4..], bincode::config::standard())
-                .map_err(|err| Error::CorruptState(err.to_string()))?;
+        let body: FileBody = decode_all(&bytes[MAGIC.len()..]).map_err(Error::CorruptState)?;
         if body.version != VERSION {
             return Err(Error::CorruptState(format!(
                 "unsupported version {}",
@@ -213,9 +236,7 @@ fn decode_windows(bytes: &[u8]) -> Result<Vec<PersistedWindow>> {
         ensure_unique(&body.windows)?;
         return Ok(body.windows);
     }
-    if let Ok((legacy, _)) =
-        bincode::decode_from_slice::<LegacyFile, _>(bytes, bincode::config::standard())
-    {
+    if let Ok(legacy) = decode_all::<LegacyFile>(bytes) {
         let windows = legacy
             .0
             .into_iter()

@@ -96,7 +96,10 @@ impl TextEngine {
             return (0.0, line.ceil());
         }
         match constraint {
-            Constraint::Max => (self.line_width(text, size).ceil(), line.ceil()),
+            Constraint::Max => {
+                let layout = self.layout(text, size, None, false);
+                (layout.width, layout.height)
+            }
             Constraint::Min => {
                 let longest = text
                     .split_whitespace()
@@ -107,7 +110,8 @@ impl TextEngine {
                 } else {
                     longest
                 };
-                (width.ceil(), line.ceil())
+                let height = self.layout(text, size, Some(width), false).height;
+                (width.ceil(), height)
             }
             Constraint::Definite(max_width) => {
                 let layout = self.layout(text, size, Some(max_width.max(0.0)), false);
@@ -300,7 +304,8 @@ fn blend(dst: &mut [u8], src: Color, coverage: u8) {
     dst[0] = mix(src.r, dst[0]);
     dst[1] = mix(src.g, dst[1]);
     dst[2] = mix(src.b, dst[2]);
-    dst[3] = mix(src.a, dst[3]);
+    // Source-over: coverage is already part of `alpha`.
+    dst[3] = mix(255, dst[3]);
 }
 
 #[cfg(test)]

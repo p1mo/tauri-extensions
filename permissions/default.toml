@@ -1,10 +1,10 @@
 "$schema" = "schemas/schema.json"
 
-[[set]]
-identifier = "default"
+[default]
 description = "Show a window, open either kind of window, and share events."
 permissions = [
   "allow-show-window",
+  "allow-window-action",
   "allow-emit",
   "allow-open-webview",
   "allow-open-native",

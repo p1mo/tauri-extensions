@@ -294,6 +294,19 @@ impl Pattern {
             .filter(|s| !s.is_empty())
             .collect();
         for (index, part) in parts.iter().enumerate() {
+            let name = part
+                .strip_prefix('*')
+                .or_else(|| param_name(part))
+                .filter(|name| !name.is_empty());
+            if name.is_some_and(|name| {
+                segs.iter()
+                    .any(|seg| matches!(seg, Seg::Param(other) if other == name))
+            }) {
+                return Err(Error::InvalidRoute(
+                    raw.clone(),
+                    format!("duplicate parameter in '{part}'"),
+                ));
+            }
             if let Some(name) = part.strip_prefix("*") {
                 if index + 1 != parts.len() {
                     return Err(Error::InvalidRoute(
@@ -473,48 +486,54 @@ impl<S> Router<S> {
                 continue;
             }
             request.params = params;
-            let mut response = match &route.handler {
+            let response = match &route.handler {
                 Handler::Sync(handler) => handler(state, &request),
                 Handler::Async(handler) => handler(state.clone(), request.clone()).await,
             };
-            if self.cors
-                && response
-                    .headers
-                    .iter()
-                    .all(|(k, _)| k != "access-control-allow-origin")
-            {
-                response
-                    .headers
-                    .push(("access-control-allow-origin".into(), "*".into()));
-            }
-            return response;
+            return self.with_cors(response);
         }
-        if allowed.is_empty() {
-            let mut response = not_found(&path);
-            if self.cors {
-                response
-                    .headers
-                    .push(("access-control-allow-origin".into(), "*".into()));
-            }
-            response
+        let response = if allowed.is_empty() {
+            not_found(&path)
         } else {
-            let allow = allowed
-                .into_iter()
-                .map(Method::as_str)
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut response = Response::text(
-                StatusCode::METHOD_NOT_ALLOWED,
-                format!("method not allowed: {}", request.method.as_str()),
-            )
-            .header("allow", allow);
-            if self.cors {
-                response
-                    .headers
-                    .push(("access-control-allow-origin".into(), "*".into()));
+            let mut methods: Vec<&str> = Vec::new();
+            for method in allowed {
+                if !methods.contains(&method.as_str()) {
+                    methods.push(method.as_str());
+                }
             }
-            response
+            let allow = methods.join(", ");
+            if self.cors && request.method == Method::Options {
+                // Without this a browser refuses to send e.g. a JSON POST cross-origin.
+                let headers = request
+                    .header("access-control-request-headers")
+                    .unwrap_or("*");
+                Response::bytes(StatusCode::NO_CONTENT, "text/plain", Vec::new())
+                    .header("access-control-allow-methods", allow.clone())
+                    .header("access-control-allow-headers", headers)
+                    .header("allow", allow)
+            } else {
+                Response::text(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    format!("method not allowed: {}", request.method.as_str()),
+                )
+                .header("allow", allow)
+            }
+        };
+        self.with_cors(response)
+    }
+
+    /// Add the permissive origin header unless the handler chose its own.
+    fn with_cors(&self, mut response: Response) -> Response {
+        const ALLOW_ORIGIN: &str = "access-control-allow-origin";
+        if self.cors
+            && !response
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(ALLOW_ORIGIN))
+        {
+            response.headers.push((ALLOW_ORIGIN.into(), "*".into()));
         }
+        response
     }
 }
 

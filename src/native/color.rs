@@ -50,7 +50,12 @@ impl Color {
 
     /// Parse `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA`.
     pub fn hex(input: &str) -> Result<Self> {
-        let hex = input.trim().trim_start_matches('#');
+        let hex = input.trim();
+        let hex = hex.strip_prefix('#').unwrap_or(hex);
+        // Also guarantees that the byte slicing below stays on char boundaries.
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Native(format!("invalid color '{input}'")));
+        }
         let expand = |c: u8| c * 17;
         let byte = |s: &str| {
             u8::from_str_radix(s, 16).map_err(|_| Error::Native(format!("invalid color '{input}'")))

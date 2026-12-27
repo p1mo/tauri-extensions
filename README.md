@@ -9,8 +9,11 @@
   Or skip the WebView — Taffy lays out the widgets, tiny-skia paints the pixels.
 </p>
 
+[Window controls and platform setup](docs/window-controls.md)
+
+
 <p align="center">
-  <img alt="Rust 1.81+" src="https://img.shields.io/badge/rust-1.81%2B-c4552a">
+  <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-c4552a">
   <img alt="Tauri 2.3" src="https://img.shields.io/badge/tauri-2.3-24c8b0">
   <img alt="Taffy 0.17" src="https://img.shields.io/badge/layout-taffy_0.17-3d9a8b">
   <img alt="version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-1c242c">

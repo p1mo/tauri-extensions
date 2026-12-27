@@ -1452,6 +1452,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glassmere-win32"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01a49cadd26e39a811c7a4ca39f4e74bca81ec87d8242e0ed586ed68fffe6fc"
+dependencies = [
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "glib"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4171,6 +4180,7 @@ version = "0.2.0"
 dependencies = [
  "bincode",
  "fontdue",
+ "glassmere-win32",
  "handlebars",
  "percent-encoding",
  "png 0.17.16",

@@ -24,6 +24,8 @@ jobs:
           cargo check --no-default-features --features themes-github
           cargo check --no-default-features --features templates
           cargo check --no-default-features --features native-ui
+      - name: Preview input regression
+        run: node --test tests/shell-input.mjs
       - name: Test
         run: cargo test --features all --all-targets
       - name: Clippy
@@ -46,6 +48,8 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: Check webview feature
         run: cargo check --no-default-features --features webview,themes,templates
+      - name: Check shared-session example
+        run: cargo check --locked --manifest-path examples/shared-session/Cargo.toml
 
   native-window:
     name: winit window backend
@@ -59,3 +63,11 @@ jobs:
           sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev
       - name: Check native-window feature
         run: cargo check --no-default-features --features native-window
+
+  windows-controls:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo check --locked --features native-window --example window_controls
+      - run: cargo check --locked --manifest-path examples/shared-session/Cargo.toml

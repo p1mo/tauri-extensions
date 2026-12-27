@@ -25,7 +25,7 @@ let config = WindowConfig::new("settings")
 
 ## Manager
 
-`WindowManager` tracks phase for many windows: created, visible, minimized, maximized, hidden, closed. `focus` moves the id to the front of the z-order. `close` returns the record and refuses later commands with `Error::WindowClosed`. `set_size` rejects non-finite sizes.
+`WindowManager` tracks phase for many windows: created, visible, minimized, maximized, hidden, closed. `focus` moves the id to the front of the z-order. `close` returns the record; later commands for that id return `Error::WindowNotFound`. `set_size` ignores non-finite sizes.
 
 This is bookkeeping you can test. The WebView backend and the native app are responsible for applying it to a real window.
 

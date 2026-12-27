@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `tauri-extensions:default` granted no permissions, so every plugin command was denied.
+- `emit`, `open_webview`, and `open_native` are async, avoiding a WebView2 deadlock when they create a window.
+- A window that fails to open no longer stays registered, and no longer drops the other queued host actions.
+- Minimized, maximized, and fullscreen windows no longer overwrite stored normal geometry. Maximized state is restored.
+- Text, field, and image leaves honour padding, border, and size limits. Text wraps inside the padding.
+- Text fields have a usable width in rows, stay on one line, and keep the end of a long value visible.
+- Scroll containers keep their children's size, clamp after relayout, include end padding, and pass the wheel outward at either end.
+- Translucent images and text composite correctly.
+- The `winit` backend types spaces and ignores Ctrl and Super shortcuts.
+- `Color::hex` returns an error instead of panicking on non-ASCII input.
+- A damaged state file returns an error instead of panicking or loading as empty. Saves use a unique temporary file.
+- Closing a window no longer reveals a hidden one.
+- Native resizing respects min and max size. Trees closed or replaced during a callback are discarded.
+- Undrained broadcast actions are capped at 256.
+- Router: CORS preflight is answered, custom CORS headers are not duplicated, `Allow` has no repeats, duplicate parameters and unknown methods are rejected.
+- A failed theme reload keeps the loaded themes. GitHub sources accept the repository root and reject `..` and query characters.
+
+### Changed
+
+- `rust-version` is 1.88. The previous 1.81 could not build the dependencies.
+
 ## 0.2.0
 
 A new crate layout. 0.1 did not build, and several of its behaviors were wrong. This release replaces that code rather than preserving broken signatures.

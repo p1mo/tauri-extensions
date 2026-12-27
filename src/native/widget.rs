@@ -121,6 +121,7 @@ pub struct El {
     pub(crate) children: Vec<El>,
     pub(crate) on_click: Option<Click>,
     pub(crate) on_drag: Option<Drag>,
+    pub(crate) chrome: Option<super::WindowAction>,
     pub(crate) focusable: bool,
 }
 
@@ -131,6 +132,24 @@ pub(crate) struct ImageData {
 }
 
 impl El {
+    /// Assign a host window control to this element.
+    pub fn window_action(mut self, action: super::WindowAction) -> Self {
+        self.chrome = Some(action);
+        self
+    }
+
+    /// Use the visible bounds of this element as a maximize / snap target.
+    pub fn snaplayouts(mut self) -> Self {
+        self.chrome = Some(super::WindowAction::Snap);
+        self
+    }
+
+    /// Start a system window move when this element is pressed.
+    pub fn window_drag(mut self) -> Self {
+        self.chrome = Some(super::WindowAction::Drag);
+        self
+    }
+
     fn new(kind: LayoutKind) -> Self {
         Self {
             id: None,
@@ -142,6 +161,7 @@ impl El {
             children: Vec::new(),
             on_click: None,
             on_drag: None,
+            chrome: None,
             focusable: false,
         }
     }

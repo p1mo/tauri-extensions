@@ -1,6 +1,6 @@
 # Installation
 
-Rust **1.81** or newer. Edition 2021.
+Rust **1.88** or newer (**1.97** with `webview`, set by Tauri's dependencies). Edition 2021.
 
 ```toml
 [dependencies]
@@ -59,4 +59,4 @@ X11 builds also want the usual `libx11-dev` / `libxi-dev` set that `winit` docum
 
 ## MSRV
 
-`rust-version` is 1.81. Do not raise it casually; CI uses stable, which is newer, but the declared floor is 1.81.
+`rust-version` is 1.88, the floor of the locked dependencies for the default features. The `webview` dependency tree needs 1.97. Do not raise it casually.

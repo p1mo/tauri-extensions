@@ -58,6 +58,8 @@ impl Frame {
     pub fn png_bytes(&self) -> Result<Vec<u8>> {
         let mut cursor = std::io::Cursor::new(Vec::new());
         let mut encoder = png::Encoder::new(&mut cursor, self.width, self.height);
+        encoder.set_compression(png::Compression::Fast);
+        encoder.set_filter(png::FilterType::Sub);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
@@ -147,25 +149,46 @@ fn paint(ui: &Interface, index: usize, pixmap: &mut Pixmap) {
     }
     if node.image.is_none() {
         if let Some(content) = visible_text(node) {
-            let layout: TextLayout =
-                ui.engine
-                    .layout(content, node.style.font_size, Some(geom.border.width), true);
-            let color =
-                if node.placeholder.is_some() && node.text.as_deref().unwrap_or("").is_empty() {
-                    node.style.color.mix(Color::rgb(120, 132, 136), 0.45)
-                } else {
-                    node.style.color
-                };
+            let style = &node.style;
+            let inner = geom.border.inset(
+                style.padding.left + style.border.left,
+                style.padding.top + style.border.top,
+                style.padding.right + style.border.right,
+                style.padding.bottom + style.border.bottom,
+            );
+            let is_input = node.placeholder.is_some();
+            let is_placeholder = is_input && node.text.as_deref().unwrap_or("").is_empty();
+            // Fields stay on one line. The extra pixel absorbs Taffy's rounding.
+            let wrap = (!is_input).then_some(inner.width + 1.0);
+            let layout: TextLayout = ui.engine.layout(content, style.font_size, wrap, true);
+            let color = if is_placeholder {
+                style.color.mix(Color::rgb(120, 132, 136), 0.45)
+            } else {
+                style.color
+            };
+            // Keep the end of a long value, where typing happens, in view.
+            let shift = if is_input && !is_placeholder {
+                (layout.width - inner.width).max(0.0)
+            } else {
+                0.0
+            };
+            let clip = if is_input {
+                Rect::new(inner.x, geom.border.y, inner.width, geom.border.height)
+                    .intersect(geom.clip)
+                    .unwrap_or(Rect::ZERO)
+            } else {
+                geom.clip
+            };
             let width = pixmap.width();
             let height = pixmap.height();
             let mut target = text::BlitTarget {
                 pixels: pixmap.data_mut(),
                 width,
                 height,
-                origin_x: geom.border.x + node.style.padding.left,
-                origin_y: geom.border.y + node.style.padding.top,
+                origin_x: inner.x - shift,
+                origin_y: inner.y,
                 color,
-                clip: geom.clip,
+                clip,
             };
             for glyph in &layout.glyphs {
                 text::blit_glyph(&mut target, glyph);
@@ -297,10 +320,15 @@ fn blit_image(pixmap: &mut Pixmap, dest: Rect, clip: Rect, width: u32, height: u
                 continue;
             }
             let index = ((dy as u32 * buffer_width + dx as u32) * 4) as usize;
-            data[index] = rgba[src];
-            data[index + 1] = rgba[src + 1];
-            data[index + 2] = rgba[src + 2];
-            data[index + 3] = rgba[src + 3];
+            // The source is straight alpha, the pixmap is premultiplied.
+            let alpha = u16::from(rgba[src + 3]);
+            let over = |s: u8, d: u8| {
+                ((u16::from(s) * alpha + u16::from(d) * (255 - alpha) + 127) / 255) as u8
+            };
+            for channel in 0..3 {
+                data[index + channel] = over(rgba[src + channel], data[index + channel]);
+            }
+            data[index + 3] = over(255, data[index + 3]);
         }
     }
 }

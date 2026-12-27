@@ -2,7 +2,7 @@
 name = "tauri-extensions"
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.81"
+rust-version = "1.88"
 description = "Tauri 2 extensions: WebView windows, a Taffy-based native UI, routing, themes, and templates"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -26,7 +26,7 @@ themes = ["dep:serde"]
 themes-github = ["themes", "dep:reqwest"]
 templates = ["dep:serde", "dep:handlebars", "dep:walkdir"]
 native-ui = ["windows", "dep:taffy", "dep:tiny-skia", "dep:fontdue", "dep:png"]
-native-window = ["native-ui", "dep:winit", "dep:softbuffer"]
+native-window = ["native-ui", "winit/android-native-activity", "dep:glassmere-win32", "dep:winit", "dep:softbuffer"]
 webview = ["dep:url", "router", "windows", "dep:tauri", "dep:tauri-plugin"]
 # Portable superset. `webview` and `native-window` need system libraries
 # (WebKitGTK, X11/Wayland headers) and are intentionally not pulled in here.
@@ -75,3 +75,10 @@ required-features = ["native-ui"]
 all-features = false
 features = ["router", "windows", "themes", "themes-github", "templates", "native-ui"]
 rustdoc-args = ["--cfg", "docsrs"]
+
+[target.'cfg(windows)'.dependencies]
+glassmere-win32 = { version = "0.2.3", optional = true }
+
+[[example]]
+name = "window_controls"
+required-features = ["native-window"]

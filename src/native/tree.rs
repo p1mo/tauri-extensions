@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use taffy::compute_leaf_layout;
 use taffy::prelude::*;
-use taffy::{LayoutInput, LayoutOutput};
 
 use crate::error::{Error, Result};
 use crate::native::color::Color;
@@ -20,8 +20,19 @@ pub(crate) struct MeasureData {
 
 #[derive(Clone)]
 enum MeasureKind {
-    Text { text: String, font_px: f32 },
-    Image { width: f32, height: f32 },
+    Text {
+        text: String,
+        font_px: f32,
+    },
+    /// Text fields are sized by their placeholder, so typing does not resize them.
+    Input {
+        placeholder: String,
+        font_px: f32,
+    },
+    Image {
+        width: f32,
+        height: f32,
+    },
 }
 
 pub(crate) struct Node {
@@ -36,6 +47,7 @@ pub(crate) struct Node {
     pub parent: Option<usize>,
     pub on_click: Option<Click>,
     pub on_drag: Option<Drag>,
+    pub chrome: Option<super::WindowAction>,
     pub focusable: bool,
     pub scroll_y: f32,
 }
@@ -139,6 +151,21 @@ impl Interface {
                 .new_with_children(taffy_style, &child_ids)
                 .map_err(|err| Error::Layout(err.to_string()))?
         };
+        // Scroll content keeps its size and overflows instead of being squeezed.
+        if matches!(el.kind, LayoutKind::Scroll) {
+            for (&index, &id) in child_indices.iter().zip(&child_ids) {
+                let mut child_style = self
+                    .taffy
+                    .style(id)
+                    .map_err(|err| Error::Layout(err.to_string()))?
+                    .clone();
+                child_style.flex_shrink = 0.0;
+                self.nodes[index].style.shrink = 0.0;
+                self.taffy
+                    .set_style(id, child_style)
+                    .map_err(|err| Error::Layout(err.to_string()))?;
+            }
+        }
         let index = self.nodes.len();
         for child in &child_indices {
             self.nodes[*child].parent = Some(index);
@@ -161,6 +188,7 @@ impl Interface {
             parent: None,
             on_click: el.on_click,
             on_drag: el.on_drag,
+            chrome: el.chrome,
             focusable: el.focusable,
             scroll_y: 0.0,
         });
@@ -198,8 +226,14 @@ impl Interface {
             height: AvailableSpace::Definite(self.height),
         };
         self.taffy
-            .compute_layout_with_measure(root, space, move |input, _node, ctx, _style| {
-                measure_leaf(&engine, input, ctx)
+            .compute_layout_with_measure(root, space, move |input, _node, ctx, style| {
+                // Taffy leaves padding, border, and size limits to the leaf.
+                compute_leaf_layout(
+                    input,
+                    style,
+                    |_, _| 0.0,
+                    |known, available| measure_content(&engine, known, available, ctx),
+                )
             })
             .map_err(|err| Error::Layout(err.to_string()))?;
         Ok(())
@@ -234,7 +268,10 @@ impl Interface {
             clip: visible,
         };
         let scroll = if matches!(self.nodes[index].kind, LayoutKind::Scroll) {
-            self.nodes[index].scroll_y
+            // A relayout may have shortened the content or grown the viewport.
+            let offset = self.nodes[index].scroll_y.min(self.max_scroll(index));
+            self.nodes[index].scroll_y = offset;
+            offset
         } else {
             0.0
         };
@@ -293,27 +330,25 @@ impl Interface {
         self.ensure()?;
         self.pointer = (x, y);
         self.pointer_down = true;
-        let hit = self.hit(x, y);
-        self.pressed = hit;
-        self.capture = hit;
-        if let Some(index) = hit {
-            if self.nodes[index].focusable || self.is_text_input(index) {
-                self.focus = Some(self.focus_target(index));
-            }
-        }
+        self.hover = self.hit(x, y);
+        self.pressed = self.hover.map(|index| self.control_target(index));
+        self.capture = self.pressed;
+        self.focus = self
+            .pressed
+            .filter(|&index| self.nodes[index].focusable || self.is_text_input(index));
         Ok(())
     }
 
     pub(crate) fn pointer_up(&mut self, x: f32, y: f32) -> Result<()> {
         self.ensure()?;
-        let hit = self.hit(x, y);
-        let pressed = self.pressed;
+        self.pointer = (x, y);
+        self.hover = self.hit(x, y);
+        let hit = self.hover.map(|index| self.control_target(index));
         self.pointer_down = false;
-        self.pressed = None;
         self.capture = None;
-        if let Some(index) = pressed {
-            if Some(index) == hit || self.same_click_target(index, hit) {
-                self.activate(index);
+        if let Some(pressed) = self.pressed.take() {
+            if Some(pressed) == hit {
+                self.activate(pressed);
             }
         }
         Ok(())
@@ -327,10 +362,16 @@ impl Interface {
         loop {
             if matches!(self.nodes[index].kind, LayoutKind::Scroll) {
                 let max = self.max_scroll(index);
-                let next = (self.nodes[index].scroll_y + dy).clamp(0.0, max);
-                self.nodes[index].scroll_y = next;
-                self.geom_dirty = true;
-                return Ok(());
+                let current = self.nodes[index].scroll_y;
+                let next = (current + dy).clamp(0.0, max);
+                // At either end, let an outer scroll container take the wheel.
+                if next != current {
+                    self.nodes[index].scroll_y = next;
+                    self.geom_dirty = true;
+                    self.ensure()?;
+                    self.hover = self.hit(x, y);
+                    return Ok(());
+                }
             }
             match self.nodes[index].parent {
                 Some(parent) => index = parent,
@@ -352,7 +393,11 @@ impl Interface {
                 }
                 return Ok(());
             }
-            Key::Char(' ') if self.focused_button().is_some() => {
+            Key::Char(' ')
+                if self
+                    .focused_button()
+                    .is_some_and(|index| !self.is_text_input(index)) =>
+            {
                 if let Some(index) = self.focus {
                     self.activate(index);
                 }
@@ -421,8 +466,7 @@ impl Interface {
             }
             _ => return,
         }
-        self.nodes[index].text = Some(next.clone());
-        self.sync_measure(index, &next);
+        self.nodes[index].text = Some(next);
     }
 
     fn activate(&mut self, index: usize) {
@@ -438,13 +482,6 @@ impl Interface {
         }
     }
 
-    fn same_click_target(&self, pressed: usize, hit: Option<usize>) -> bool {
-        let Some(hit) = hit else {
-            return false;
-        };
-        pressed == hit || self.is_ancestor(pressed, hit) || self.is_ancestor(hit, pressed)
-    }
-
     fn is_ancestor(&self, ancestor: usize, mut index: usize) -> bool {
         while let Some(parent) = self.nodes[index].parent {
             if parent == ancestor {
@@ -455,10 +492,15 @@ impl Interface {
         false
     }
 
-    fn focus_target(&self, index: usize) -> usize {
+    fn control_target(&self, index: usize) -> usize {
         let mut cursor = index;
         loop {
-            if self.nodes[cursor].focusable || self.is_text_input(cursor) {
+            let node = &self.nodes[cursor];
+            if node.focusable
+                || node.on_drag.is_some()
+                || matches!(node.kind, LayoutKind::Button)
+                || self.is_text_input(cursor)
+            {
                 return cursor;
             }
             match self.nodes[cursor].parent {
@@ -498,9 +540,11 @@ impl Interface {
                 .layout(self.nodes[*child].taffy)
                 .copied()
                 .unwrap_or(taffy::Layout::new());
-            bottom = bottom.max(layout.location.y + layout.size.height);
+            let margin = self.nodes[*child].style.margin.bottom;
+            bottom = bottom.max(layout.location.y + layout.size.height + margin);
         }
-        (bottom - viewport).max(0.0)
+        let style = &self.nodes[index].style;
+        (bottom + style.padding.bottom + style.border.bottom - viewport).max(0.0)
     }
 
     fn sync_measure(&mut self, index: usize, text: &str) {
@@ -518,10 +562,11 @@ impl Interface {
     }
 
     fn set_text_index(&mut self, index: usize, text: &str) -> Result<()> {
-        if self.nodes[index].placeholder.is_some()
-            || matches!(self.nodes[index].kind, LayoutKind::Leaf)
-                && self.nodes[index].text.is_some()
-        {
+        if self.nodes[index].placeholder.is_some() {
+            self.nodes[index].text = Some(text.to_string());
+            return Ok(());
+        }
+        if matches!(self.nodes[index].kind, LayoutKind::Leaf) && self.nodes[index].text.is_some() {
             self.nodes[index].text = Some(text.to_string());
             self.sync_measure(index, text);
             return Ok(());
@@ -627,58 +672,61 @@ impl Ui for Interface {
 }
 
 fn measure_of(el: &El) -> Option<MeasureData> {
-    if let Some(image) = &el.image {
-        return Some(MeasureData {
-            kind: MeasureKind::Image {
-                width: image.width,
-                height: image.height,
-            },
-        });
-    }
-    if el.text.is_some() || el.placeholder.is_some() {
-        let text = el.text.clone().unwrap_or_default();
-        return Some(MeasureData {
-            kind: MeasureKind::Text {
-                text,
-                font_px: el.style.font_size,
-            },
-        });
-    }
-    None
+    let font_px = el.style.font_size;
+    let kind = if let Some(image) = &el.image {
+        MeasureKind::Image {
+            width: image.width,
+            height: image.height,
+        }
+    } else if let Some(placeholder) = &el.placeholder {
+        MeasureKind::Input {
+            placeholder: placeholder.clone(),
+            font_px,
+        }
+    } else {
+        MeasureKind::Text {
+            text: el.text.clone()?,
+            font_px,
+        }
+    };
+    Some(MeasureData { kind })
 }
 
-fn measure_leaf(
+/// Content-box size of a leaf.
+fn measure_content(
     engine: &TextEngine,
-    input: LayoutInput,
+    known: Size<Option<f32>>,
+    available: Size<AvailableSpace>,
     ctx: Option<&mut MeasureData>,
-) -> LayoutOutput {
-    if let (Some(width), Some(height)) =
-        (input.known_dimensions.width, input.known_dimensions.height)
-    {
-        return LayoutOutput::from_outer_size(Size { width, height });
-    }
-    let Some(ctx) = ctx else {
-        return LayoutOutput::from_outer_size(Size {
-            width: input.known_dimensions.width.unwrap_or(0.0),
-            height: input.known_dimensions.height.unwrap_or(0.0),
-        });
-    };
-    let (width, height) = match &ctx.kind {
-        MeasureKind::Image { width, height } => (*width, *height),
-        MeasureKind::Text { text, font_px } => {
-            let constraint = if let Some(width) = input.known_dimensions.width {
-                Constraint::Definite(width)
-            } else {
-                match input.available_space.width {
-                    AvailableSpace::Definite(width) => Constraint::Definite(width),
-                    AvailableSpace::MinContent => Constraint::Min,
-                    AvailableSpace::MaxContent => Constraint::Max,
+) -> Size<f32> {
+    let (width, height) = match ctx.map(|ctx| &ctx.kind) {
+        None => (0.0, 0.0),
+        Some(MeasureKind::Image { width, height }) => (*width, *height),
+        Some(MeasureKind::Input {
+            placeholder,
+            font_px,
+        }) => {
+            let (width, height) = engine.measure(placeholder, *font_px, Constraint::Max);
+            let width = match available.width {
+                AvailableSpace::Definite(limit) => width.min(limit),
+                AvailableSpace::MinContent => 0.0,
+                AvailableSpace::MaxContent => width,
+            };
+            (width, height)
+        }
+        Some(MeasureKind::Text { text, font_px }) => {
+            let constraint = match (known.width, available.width) {
+                (Some(width), _) | (None, AvailableSpace::Definite(width)) => {
+                    Constraint::Definite(width)
                 }
+                (None, AvailableSpace::MinContent) => Constraint::Min,
+                (None, AvailableSpace::MaxContent) => Constraint::Max,
             };
             engine.measure(text, *font_px, constraint)
         }
     };
-    let width = input.known_dimensions.width.unwrap_or(width);
-    let height = input.known_dimensions.height.unwrap_or(height);
-    LayoutOutput::from_outer_size(Size { width, height })
+    Size {
+        width: known.width.unwrap_or(width),
+        height: known.height.unwrap_or(height),
+    }
 }

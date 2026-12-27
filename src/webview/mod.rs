@@ -81,11 +81,13 @@ impl PluginBuilder {
     pub fn build<R: Runtime>(self) -> TauriPlugin<R> {
         let state_path = self.state_path;
         let scheme_name = self.scheme.clone();
-        let session = self.session.unwrap_or_else(Session::new);
+        let session = self.session.unwrap_or_default();
         let scheme_session = session.clone();
         let router = self.router.map(Arc::new);
-        let mut plugin =
-            Builder::<R>::new("tauri-extensions").invoke_handler(tauri::generate_handler![
+        let mut plugin = Builder::<R>::new("tauri-extensions")
+            .js_init_script(include_str!("chrome.js").replace("__EXT_OS__", std::env::consts::OS))
+            .invoke_handler(tauri::generate_handler![
+                window_action,
                 show_window,
                 emit,
                 open_webview,
@@ -150,7 +152,7 @@ fn show_window<R: Runtime>(app: AppHandle<R>, label: String) -> std::result::Res
 
 /// Publish an event from the WebView that called the command.
 #[tauri::command]
-fn emit<R: Runtime>(
+async fn emit<R: Runtime>(
     app: AppHandle<R>,
     window: tauri::WebviewWindow<R>,
     name: String,
@@ -159,16 +161,17 @@ fn emit<R: Runtime>(
     let origin = Origin::Webview {
         window: window.label().to_string(),
     };
-    on_main(&app, move |app| {
+    run_on_main(&app, move |app| {
         let session = session_of(app)?;
         session.emit(origin, name, payload.unwrap_or(serde_json::Value::Null))?;
         realize(app)
     })
+    .await
 }
 
 /// Open a WebView from any window.
 #[tauri::command]
-fn open_webview<R: Runtime>(
+async fn open_webview<R: Runtime>(
     app: AppHandle<R>,
     window: tauri::WebviewWindow<R>,
     id: String,
@@ -187,19 +190,22 @@ fn open_webview<R: Runtime>(
     let session_origin = Origin::Webview {
         window: window.label().to_string(),
     };
-    on_main(&app, move |app| {
+    run_on_main(&app, move |app| {
         let session = session_of(app)?;
         session.open_webview(session_origin, config)?;
         realize(app)
     })
+    .await
 }
 
 /// Open a native scene registered on the session.
 #[tauri::command]
-fn open_native<R: Runtime>(
+#[allow(clippy::too_many_arguments)] // Flat IPC fields preserve existing callers.
+async fn open_native<R: Runtime>(
     app: AppHandle<R>,
     window: tauri::WebviewWindow<R>,
     scene: String,
+    custom_titlebar: Option<bool>,
     id: String,
     title: Option<String>,
     width: Option<f32>,
@@ -207,12 +213,27 @@ fn open_native<R: Runtime>(
 ) -> std::result::Result<(), String> {
     #[cfg(not(feature = "native-ui"))]
     {
-        let _ = (app, window, scene, id, title, width, height);
-        return Err("enable the native-ui feature to open a native window".into());
+        let _ = (
+            app,
+            window,
+            scene,
+            custom_titlebar,
+            id,
+            title,
+            width,
+            height,
+        );
+        Err("enable the native-ui feature to open a native window".into())
     }
     #[cfg(feature = "native-ui")]
     {
         let mut config = WindowConfig::new(id).content_mode(ContentMode::Native);
+        if custom_titlebar.unwrap_or(false) {
+            config = config
+                .decorations(cfg!(target_os = "macos"))
+                .macos_traffic_lights(true)
+                .rounded_corners(true);
+        }
         if let Some(title) = title {
             config = config.title(title);
         }
@@ -222,17 +243,18 @@ fn open_native<R: Runtime>(
         let origin = Origin::Webview {
             window: window.label().to_string(),
         };
-        on_main(&app, move |app| {
+        run_on_main(&app, move |app| {
             let session = session_of(app)?;
             session.open_native(origin, &scene, config)?;
             realize(app)
         })
+        .await
     }
 }
 
 /// Pointer event from the native shell page, or from any WebView.
 #[tauri::command]
-fn pointer<R: Runtime>(
+async fn pointer<R: Runtime>(
     app: AppHandle<R>,
     id: String,
     x: f32,
@@ -243,7 +265,7 @@ fn pointer<R: Runtime>(
     #[cfg(not(feature = "native-ui"))]
     {
         let _ = (app, id, x, y, phase, dy);
-        return Err("enable the native-ui feature to drive a native window".into());
+        Err("enable the native-ui feature to drive a native window".into())
     }
     #[cfg(feature = "native-ui")]
     {
@@ -256,54 +278,55 @@ fn pointer<R: Runtime>(
             },
             _ => PointerPhase::Move,
         };
-        on_main(&app, move |app| {
+        run_on_main(&app, move |app| {
             let session = session_of(app)?;
             session.pointer(&id, x, y, phase)?;
             realize(app)
         })
+        .await
     }
 }
 
 /// Key event from the native shell page. `key` is a DOM `KeyboardEvent.key`.
 #[tauri::command]
-fn key<R: Runtime>(app: AppHandle<R>, id: String, key: String) -> std::result::Result<(), String> {
+async fn key<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    key: String,
+) -> std::result::Result<(), String> {
     #[cfg(not(feature = "native-ui"))]
     {
         let _ = (app, id, key);
-        return Err("enable the native-ui feature to drive a native window".into());
+        Err("enable the native-ui feature to drive a native window".into())
     }
     #[cfg(feature = "native-ui")]
     {
-        on_main(&app, move |app| {
+        run_on_main(&app, move |app| {
             let session = session_of(app)?;
             session.key(&id, &key)?;
             realize(app)
         })
+        .await
     }
 }
 
-/// Run `work` on Tauri's main thread, which is the thread that owns native trees.
-fn on_main<R, F>(app: &AppHandle<R>, work: F) -> std::result::Result<(), String>
-where
-    R: Runtime,
-    F: FnOnce(&AppHandle<R>) -> Result<()> + Send + 'static,
-{
+/// Run `work` on Tauri's main thread, which owns the native trees, and wait.
+///
+/// Commands that use this are `async`: creating a window from inside a
+/// synchronous command deadlocks WebView2 on Windows.
+async fn run_on_main<R: Runtime>(
+    app: &AppHandle<R>,
+    work: impl FnOnce(&AppHandle<R>) -> Result<()> + Send + 'static,
+) -> std::result::Result<(), String> {
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
     let handle = app.clone();
     app.run_on_main_thread(move || {
-        if let Err(err) = work(&handle) {
-            let _ = handle.emit(
-                "tauri-extensions:event",
-                &crate::bridge::AppEvent {
-                    id: 0,
-                    origin: Origin::Host,
-                    name: "error".into(),
-                    payload: serde_json::json!(err.to_string()),
-                },
-            );
-            eprintln!("tauri-extensions: {err}");
-        }
+        let _ = tx.try_send(work(&handle).map_err(|e| e.to_string()));
     })
-    .map_err(|err| err.to_string())
+    .map_err(|e| e.to_string())?;
+    rx.recv()
+        .await
+        .ok_or_else(|| "the application closed before the command finished".to_string())?
 }
 
 /// Create every window the session has asked for since the last call.
@@ -319,13 +342,23 @@ pub fn realize<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
         .try_state::<PluginState>()
         .map(|state| state.scheme.clone())
         .unwrap_or_else(|| "ext".into());
+    // The queue is already drained, so finish it even when one action fails.
+    let mut first_error = None;
     for action in actions {
         match action {
             HostAction::OpenWebview(config) => {
-                open_window(app, config)?;
+                let id = config.id.clone();
+                if let Err(err) = open_window(app, config) {
+                    // Free the id, or it could never be opened again.
+                    session.note_closed(&id)?;
+                    first_error.get_or_insert(err);
+                }
             }
             HostAction::OpenNative(id) => {
-                open_native_shell(app, &scheme, &id)?;
+                if let Err(err) = open_native_shell(app, &scheme, &id) {
+                    session.note_closed(&id)?;
+                    first_error.get_or_insert(err);
+                }
             }
             HostAction::Close(id) => {
                 if let Some(window) = app.get_webview_window(&id) {
@@ -337,7 +370,10 @@ pub fn realize<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
             }
         }
     }
-    Ok(())
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Open a WebView window from [`WindowConfig`].
@@ -345,7 +381,7 @@ pub fn realize<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
 /// Stored geometry, when the plugin is installed, replaces position and size
 /// before the window is built. `x`/`y` are position. `width`/`height` are size.
 ///
-/// [`ContentMode::Native`](ContentMode::Native) is rejected. Use
+/// [`ContentMode::Native`] is rejected. Use
 /// [`Session::open_native`](crate::bridge::Session::open_native) so the native
 /// window stays on this event loop.
 pub fn open_window<R: Runtime>(
@@ -362,20 +398,51 @@ pub fn open_window<R: Runtime>(
     if config.id.is_empty() {
         return Err(Error::Native("window id is empty".into()));
     }
-    if let Some(state) = app.try_state::<PluginState>() {
-        if let Ok(store) = state.store.lock() {
-            store.apply_to_config(&mut config);
-        }
-    }
+    let maximized = restore_geometry(app, &mut config);
     let url = webview_url(&config)?;
+    build_window(app, &config, url, maximized)
+}
+
+/// Apply stored geometry to `config`. Returns whether to start maximized.
+///
+/// A window that cannot be resized keeps its configured size.
+fn restore_geometry<R: Runtime>(app: &AppHandle<R>, config: &mut WindowConfig) -> bool {
+    let Some(state) = app.try_state::<PluginState>() else {
+        return false;
+    };
+    let Ok(store) = state.store.lock() else {
+        return false;
+    };
+    let configured = (config.width, config.height);
+    store.apply_to_config(config);
+    if !config.resizable {
+        (config.width, config.height) = configured;
+        return false;
+    }
+    store.get(&config.id).is_some_and(|window| window.maximized)
+}
+
+fn build_window<R: Runtime>(
+    app: &AppHandle<R>,
+    config: &WindowConfig,
+    url: WebviewUrl,
+    maximized: bool,
+) -> Result<tauri::WebviewWindow<R>> {
     let mut builder = WebviewWindowBuilder::new(app, &config.id, url)
         .title(config.title.clone())
         .inner_size(f64::from(config.width), f64::from(config.height))
         .resizable(config.resizable)
-        .visible(config.visible)
-        .decorations(config.decorations)
-        .always_on_top(config.always_on_top)
-        .fullscreen(config.fullscreen);
+        .visible(config.visible);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        builder = builder
+            .decorations(config.decorations)
+            .always_on_top(config.always_on_top)
+            .fullscreen(config.fullscreen)
+            .maximized(maximized);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = maximized;
     if let (Some(width), Some(height)) = (config.min_width, config.min_height) {
         builder = builder.min_inner_size(f64::from(width), f64::from(height));
     }
@@ -384,6 +451,18 @@ pub fn open_window<R: Runtime>(
     }
     if let (Some(x), Some(y)) = (config.x, config.y) {
         builder = builder.position(f64::from(x), f64::from(y));
+    }
+    #[cfg(windows)]
+    if config.rounded_corners {
+        builder = builder.shadow(true);
+    }
+    #[cfg(target_os = "macos")]
+    if config.traffic_lights {
+        builder = builder
+            .decorations(true)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(14., 18.));
     }
     builder.build().map_err(Error::from)
 }
@@ -424,19 +503,7 @@ fn open_native_shell<R: Runtime>(
         .try_state::<Session>()
         .and_then(|session| session.window(id).ok())
         .unwrap_or_else(|| WindowConfig::new(id).size(960.0, 600.0));
-    if let Some(state) = app.try_state::<PluginState>() {
-        if let Ok(store) = state.store.lock() {
-            store.apply_to_config(&mut config);
-        }
-    }
-    if !config.resizable {
-        if let Some(session) = app.try_state::<Session>() {
-            if let Ok(live) = session.window(id) {
-                config.width = live.width;
-                config.height = live.height;
-            }
-        }
-    }
+    let maximized = restore_geometry(app, &mut config);
     if let Some(session) = app.try_state::<Session>() {
         let _ = session.resize(id, config.width, config.height);
         if let (Some(x), Some(y)) = (config.x, config.y) {
@@ -446,18 +513,7 @@ fn open_native_shell<R: Runtime>(
     let url = format!("{scheme}://localhost/shell/{id}")
         .parse()
         .map_err(|err: url::ParseError| Error::Native(format!("invalid shell url: {err}")))?;
-    let mut builder = WebviewWindowBuilder::new(app, id, WebviewUrl::CustomProtocol(url))
-        .title(config.title.clone())
-        .inner_size(f64::from(config.width), f64::from(config.height))
-        .resizable(config.resizable)
-        .visible(config.visible)
-        .decorations(config.decorations)
-        .always_on_top(config.always_on_top)
-        .fullscreen(config.fullscreen);
-    if let (Some(x), Some(y)) = (config.x, config.y) {
-        builder = builder.position(f64::from(x), f64::from(y));
-    }
-    builder.build().map_err(Error::from)
+    build_window(app, &config, WebviewUrl::CustomProtocol(url), maximized)
 }
 
 #[cfg(feature = "native-ui")]
@@ -477,8 +533,16 @@ fn native_scheme(
     }
     if let Some(id) = path.strip_prefix("/frame/") {
         let id = id.trim_matches('/');
-        let png = session.frame_png(id).ok()?;
+        let png = session.cached_frame(id).ok()?;
         return Some(bytes_response(200, "image/png", png));
+    }
+    if let Some(id) = path.strip_prefix("/regions/") {
+        let data = session.regions(id).ok()?;
+        return Some(bytes_response(
+            200,
+            "application/json",
+            data.to_string().into_bytes(),
+        ));
     }
     if path == "/events" {
         let since = request
@@ -530,7 +594,9 @@ fn scheme_response(
     router: &Router<()>,
     request: &tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
-    let method = method_from(request.method().as_str());
+    let Ok(method) = request.method().as_str().parse::<Method>() else {
+        return fallback_response(501, b"method not implemented");
+    };
     let target = request
         .uri()
         .path_and_query()
@@ -550,19 +616,6 @@ fn scheme_response(
     match builder.body(response.body) {
         Ok(built) => built,
         Err(_) => fallback_response(500, b"invalid response headers"),
-    }
-}
-
-fn method_from(raw: &str) -> Method {
-    match raw {
-        "GET" => Method::Get,
-        "POST" => Method::Post,
-        "PUT" => Method::Put,
-        "PATCH" => Method::Patch,
-        "DELETE" => Method::Delete,
-        "HEAD" => Method::Head,
-        "OPTIONS" => Method::Options,
-        _ => Method::Get,
     }
 }
 
@@ -610,14 +663,26 @@ fn remember_window_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent
         .as_ref()
         .and_then(|w| w.scale_factor().ok())
         .unwrap_or(1.0);
+    let is = |query: fn(&tauri::WebviewWindow<R>) -> tauri::Result<bool>| {
+        window.as_ref().and_then(|w| query(w).ok()).unwrap_or(false)
+    };
+    // Minimized windows report bogus positions (-32000 on Windows).
+    if is(|w| w.is_minimized()) {
+        return Ok(());
+    }
     patch.maximized = window.as_ref().and_then(|w| w.is_maximized().ok());
+    // Only normal geometry is stored, so leaving maximized or fullscreen after
+    // a restart returns to it. The session still follows the live window.
+    let normal = patch.maximized != Some(true) && !is(|w| w.is_fullscreen());
     match event {
         tauri::WindowEvent::Moved(position) => {
             let logical = position.to_logical::<f64>(scale);
             let x = logical.x.round() as i32;
             let y = logical.y.round() as i32;
-            patch.x = Some(x);
-            patch.y = Some(y);
+            if normal {
+                patch.x = Some(x);
+                patch.y = Some(y);
+            }
             if let Some(session) = session {
                 let _ = session.set_position(label, x, y);
             }
@@ -626,8 +691,10 @@ fn remember_window_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent
             let Some((width, height)) = logical_dimensions(*size, scale) else {
                 return Ok(());
             };
-            patch.width = Some(width);
-            patch.height = Some(height);
+            if normal {
+                patch.width = Some(width);
+                patch.height = Some(height);
+            }
             if let Some(session) = session {
                 let _ = session.resize(label, width as f32, height as f32);
             }
@@ -647,6 +714,77 @@ fn logical_dimensions(size: tauri::PhysicalSize<u32>, scale: f64) -> Option<(u32
         logical.width.round().max(1.0) as u32,
         logical.height.round().max(1.0) as u32,
     ))
+}
+
+/// Only operate on the invoking window. Never accept a target label or arbitrary bounds.
+#[tauri::command]
+fn window_action<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    action: String,
+) -> std::result::Result<(), String> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = (window, action);
+        Err("desktop window actions unavailable".into())
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    desktop_action(&window, &action).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn desktop_action<R: Runtime>(window: &tauri::WebviewWindow<R>, action: &str) -> Result<()> {
+    if action == "minimize" {
+        return Ok(window.minimize()?);
+    }
+    if action == "close" {
+        return Ok(window.close()?);
+    }
+    if action == "drag" {
+        return Ok(window.start_dragging()?);
+    }
+    if !window.is_resizable()? || window.is_fullscreen()? {
+        return Ok(());
+    }
+    if action == "maximize" {
+        if window.is_maximized()? {
+            window.unmaximize()?;
+        } else {
+            window.maximize()?;
+        }
+        return Ok(());
+    }
+    if !matches!(action, "left" | "right") {
+        return Err(Error::Native("unknown window action".into()));
+    }
+    let Some(monitor) = window.current_monitor()? else {
+        return Ok(());
+    };
+    let area = monitor.work_area();
+    if window.is_maximized()? {
+        window.unmaximize()?;
+    }
+    let outer = window.outer_size()?;
+    let inner = window.inner_size()?;
+    let split = area.size.width / 2;
+    let (offset, width) = if action == "right" {
+        (split, area.size.width - split)
+    } else {
+        (0, split)
+    };
+    window.set_size(tauri::PhysicalSize::new(
+        width
+            .saturating_sub(outer.width.saturating_sub(inner.width))
+            .max(1),
+        area.size
+            .height
+            .saturating_sub(outer.height.saturating_sub(inner.height))
+            .max(1),
+    ))?;
+    window.set_position(tauri::PhysicalPosition::new(
+        area.position.x + offset as i32,
+        area.position.y,
+    ))?;
+    Ok(())
 }
 
 #[cfg(test)]

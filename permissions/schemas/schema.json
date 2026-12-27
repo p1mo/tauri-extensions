@@ -367,10 +367,22 @@
           "markdownDescription": "Denies the show_window command without any pre-configured scope."
         },
         {
-          "description": "Show a window, open either kind of window, and share events.\n#### This permission set includes:\n\n- `allow-show-window`\n- `allow-emit`\n- `allow-open-webview`\n- `allow-open-native`\n- `allow-pointer`\n- `allow-key`",
+          "description": "Enables the window_action command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-window-action",
+          "markdownDescription": "Enables the window_action command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the window_action command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-window-action",
+          "markdownDescription": "Denies the window_action command without any pre-configured scope."
+        },
+        {
+          "description": "Show a window, open either kind of window, and share events.\n#### This default permission set includes:\n\n- `allow-show-window`\n- `allow-window-action`\n- `allow-emit`\n- `allow-open-webview`\n- `allow-open-native`\n- `allow-pointer`\n- `allow-key`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Show a window, open either kind of window, and share events.\n#### This permission set includes:\n\n- `allow-show-window`\n- `allow-emit`\n- `allow-open-webview`\n- `allow-open-native`\n- `allow-pointer`\n- `allow-key`"
+          "markdownDescription": "Show a window, open either kind of window, and share events.\n#### This default permission set includes:\n\n- `allow-show-window`\n- `allow-window-action`\n- `allow-emit`\n- `allow-open-webview`\n- `allow-open-native`\n- `allow-pointer`\n- `allow-key`"
         }
       ]
     }

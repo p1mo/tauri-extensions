@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Desk</title>
     <style>
       :root {
@@ -92,10 +92,25 @@
       }
       li b { color: var(--accent); font-weight: 500; }
       .warn { color: var(--warn); }
+      .titlebar { display:flex; align-items:center; gap:6px; margin:12px;
+        padding:6px 10px; background:var(--surface); user-select:none; }
+      .titlebar strong { flex:1; padding:10px; font-size:17px; font-weight:500; }
+      .titlebar button { padding:0 10px; min-height:36px; background:var(--line); }
+      .titlebar [window-action=close] { background:#6d313b; }
+      button:hover { filter:brightness(1.3); cursor:pointer; }
+      button:active { filter:brightness(.85); }
+      [data-ext-platform=macos] .titlebar { padding-left:90px; }
+      :is([data-ext-platform=macos],[data-ext-platform=android],[data-ext-platform=ios]) .titlebar button { display:none; }
     </style>
   </head>
   <body>
-    <main>
+    <header class="titlebar" safe-area>
+      <strong window-drag>Desk</strong>
+      <button type="button" window-action="minimize" aria-label="Minimize">−</button>
+      <button type="button" snaplayouts aria-label="Window layouts">Layouts</button>
+      <button type="button" window-action="close" aria-label="Close">×</button>
+    </header>
+    <main safe-area>
       <p class="kicker">WebView</p>
       <h1>Desk</h1>
       <p class="lede">
@@ -142,6 +157,7 @@
       document.getElementById("notes").addEventListener("click", () => {
         invoke("open_native", {
           scene: "notes",
+          customTitlebar: true,
           id: "notes",
           title: "Notes",
           width: 440,

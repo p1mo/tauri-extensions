@@ -34,7 +34,7 @@ The winit presenter does not set always-on-top or fullscreen, even though `Windo
 - Tested by API review against Tauri 2.3, not by a WebKit build in every environment. The `webview` CI job is the place that compile runs.
 - Custom schemes must be registered before webviews exist. That is a Tauri rule.
 - Theme injection is `eval` of the generated script. It is not a Tauri isolation pattern, and it does not set a Content-Security-Policy for you.
-- Permissions cover `show_window`, `emit`, `open_webview`, `open_native`, `pointer`, and `key`.
+- Permissions cover `window_action`, `show_window`, `emit`, `open_webview`, `open_native`, `pointer`, and `key`.
 
 ## Themes and templates
 

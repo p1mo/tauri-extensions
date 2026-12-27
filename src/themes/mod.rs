@@ -237,46 +237,33 @@ impl ThemeRegistry {
         Ok(())
     }
 
-    /// Load every `*.json` file in `dir`. Invalid files fail the whole call.
-    /// The theme name is the file stem.
+    /// Load every `*.json` file in `dir`. An invalid file fails the whole call
+    /// and leaves the registry unchanged. The theme name is the file stem.
     pub fn load_dir(&mut self, dir: impl AsRef<Path>) -> Result<usize> {
-        let dir = dir.as_ref();
-        if !dir.is_dir() {
-            return Err(Error::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("theme directory not found: {}", dir.display()),
-            )));
-        }
-        let mut count = 0;
-        let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            self.load_file(&path)?;
-            count += 1;
+        let themes = read_dir_themes(dir.as_ref())?;
+        let count = themes.len();
+        for theme in themes {
+            self.insert(theme);
         }
         Ok(count)
     }
 
     /// Load one JSON file.
     pub fn load_file(&mut self, path: impl AsRef<Path>) -> Result<()> {
-        let path = path.as_ref();
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("theme")
-            .to_string();
-        let json = fs::read_to_string(path)?;
-        self.insert_json(name, &json)
+        self.insert(read_theme(path.as_ref())?);
+        Ok(())
     }
 
-    /// Drop every theme and load `dir` again.
+    /// Replace every theme with the contents of `dir`. The current themes are
+    /// kept when this fails.
     pub fn reload_dir(&mut self, dir: impl AsRef<Path>) -> Result<usize> {
+        let themes = read_dir_themes(dir.as_ref())?;
+        let count = themes.len();
         self.themes.clear();
-        self.load_dir(dir)
+        for theme in themes {
+            self.insert(theme);
+        }
+        Ok(count)
     }
 
     /// Default theme name.
@@ -320,6 +307,26 @@ impl ThemeRegistry {
     pub fn default_javascript(&self) -> Result<String> {
         self.default_theme()?.to_javascript()
     }
+}
+
+fn read_theme(path: &Path) -> Result<Theme> {
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("theme");
+    Theme::parse(name, &fs::read_to_string(path)?)
+}
+
+fn read_dir_themes(dir: &Path) -> Result<Vec<Theme>> {
+    if !dir.is_dir() {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("theme directory not found: {}", dir.display()),
+        )));
+    }
+    let mut paths = fs::read_dir(dir)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    paths.retain(|path| path.extension().and_then(|e| e.to_str()) == Some("json"));
+    paths.sort();
+    paths.iter().map(|path| read_theme(path)).collect()
 }
 
 /// Resolve a user theme directory next to an optional override.

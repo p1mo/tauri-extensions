@@ -70,7 +70,8 @@ impl WindowManager {
             },
         );
         self.order.push(id.clone());
-        if fullscreen {
+        // A hidden window stays hidden and enters fullscreen when it is shown.
+        if fullscreen && phase != WindowPhase::Hidden {
             self.set_fullscreen(&id, true)?;
         }
         Ok(self.windows.get(&id).expect("just inserted"))
@@ -176,7 +177,7 @@ impl WindowManager {
             .windows
             .get_mut(id)
             .ok_or_else(|| Error::WindowNotFound(id.to_string()))?;
-        if !record.config.resizable {
+        if !record.config.resizable || !width.is_finite() || !height.is_finite() {
             return Ok(());
         }
         record.config.width = width.max(1.0);
@@ -241,7 +242,13 @@ impl WindowManager {
         self.order.retain(|item| item != id);
         if self.focus.as_deref() == Some(id) {
             self.focus = None;
-            if let Some(next) = self.order.last().cloned() {
+            // Focusing shows a hidden window, so only visible ones qualify.
+            let next = self.order.iter().rev().find(|item| {
+                self.windows.get(*item).is_some_and(|w| {
+                    !matches!(w.phase, WindowPhase::Hidden | WindowPhase::Minimized)
+                })
+            });
+            if let Some(next) = next.cloned() {
                 self.focus(&next)?;
             }
         }
@@ -253,6 +260,13 @@ impl WindowManager {
             .windows
             .get_mut(id)
             .ok_or_else(|| Error::WindowNotFound(id.to_string()))?;
+        if phase == WindowPhase::Shown
+            && record.phase == WindowPhase::Hidden
+            && record.config.fullscreen
+        {
+            record.phase = WindowPhase::Fullscreen;
+            return Ok(());
+        }
         record.phase = phase;
         if phase != WindowPhase::Fullscreen {
             record.config.fullscreen = false;

@@ -43,6 +43,10 @@ pub struct WindowConfig {
     pub visible: bool,
     /// Whether the window has decorations.
     pub decorations: bool,
+    /// Request Windows 11 rounded corners, including on custom frames.
+    pub rounded_corners: bool,
+    /// Overlay the macOS title bar with native traffic lights.
+    pub traffic_lights: bool,
     /// Always-on-top hint.
     pub always_on_top: bool,
     /// Start in fullscreen.
@@ -52,6 +56,18 @@ pub struct WindowConfig {
 }
 
 impl WindowConfig {
+    /// Request rounded windows where the Windows compositor supports them.
+    pub fn rounded_corners(mut self, enabled: bool) -> Self {
+        self.rounded_corners = enabled;
+        self
+    }
+
+    /// Keep macOS traffic lights visible over full-size content.
+    pub fn macos_traffic_lights(mut self, enabled: bool) -> Self {
+        self.traffic_lights = enabled;
+        self
+    }
+
     /// A visible, resizable, decorated 960×600 WebView window.
     pub fn new(id: impl Into<String>) -> Self {
         let id = id.into();
@@ -70,6 +86,8 @@ impl WindowConfig {
             resizable: true,
             visible: true,
             decorations: true,
+            rounded_corners: false,
+            traffic_lights: false,
             always_on_top: false,
             fullscreen: false,
             url: None,

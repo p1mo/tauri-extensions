@@ -27,12 +27,7 @@ impl GithubThemeSource {
         let repository = repository.into();
         let directory = directory.into().trim_matches('/').to_string();
         validate_repo(&repository)?;
-        if directory
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == ".." || seg.contains('\\'))
-        {
-            return Err(Error::github("theme directory must be a relative path"));
-        }
+        validate_directory(&directory)?;
         Ok(Self {
             repository,
             directory,
@@ -49,6 +44,7 @@ impl GithubThemeSource {
 pub fn contents_url(repository: &str, directory: &str) -> Result<String> {
     validate_repo(repository)?;
     let directory = directory.trim_matches('/');
+    validate_directory(directory)?;
     if directory.is_empty() {
         Ok(format!("{API}/repos/{repository}/contents"))
     } else {
@@ -61,12 +57,25 @@ pub fn rate_limit_url() -> &'static str {
     "https://api.github.com/rate_limit"
 }
 
+/// An empty directory means the repository root.
+fn validate_directory(directory: &str) -> Result<()> {
+    let bad_segment = |seg: &str| {
+        seg.is_empty() || seg == "." || seg == ".." || seg.contains(['\\', '?', '#', '%'])
+    };
+    if !directory.is_empty() && directory.split('/').any(bad_segment) {
+        return Err(Error::github("theme directory must be a relative path"));
+    }
+    Ok(())
+}
+
 fn validate_repo(repository: &str) -> Result<()> {
     let mut parts = repository.split('/');
     let owner = parts.next().unwrap_or("");
     let name = parts.next().unwrap_or("");
     let safe = |s: &str| {
         !s.is_empty()
+            && s != "."
+            && s != ".."
             && s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
     };
@@ -147,6 +156,10 @@ impl GithubThemeSource {
             };
             if !(url.starts_with("https://") && !url.contains("..")) {
                 return Err(Error::github(format!("refusing download url {url}")));
+            }
+            // The name comes from the server: it must not leave `dest`.
+            if item.name.contains(['/', '\\']) {
+                return Err(Error::github(format!("refusing file name {}", item.name)));
             }
             let bytes = http_get(&url)?;
             let path = dest.join(&item.name);

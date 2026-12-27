@@ -4,7 +4,7 @@ Bugs, tests, and docs are welcome. Please keep a change reviewable: one behavior
 
 ## Setup
 
-Rust 1.81 or newer. `rustfmt` and `clippy` from the same toolchain.
+Rust 1.88 or newer (1.97 for `webview`). `rustfmt` and `clippy` from the same toolchain.
 
 ```bash
 rustup component add rustfmt clippy

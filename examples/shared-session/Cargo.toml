@@ -4,7 +4,7 @@ version = "0.2.0"
 description = "Tauri 2 app: a native window and a WebView share one session"
 authors = ["p1mo <101986259+p1mo@users.noreply.github.com>"]
 edition = "2021"
-rust-version = "1.81"
+rust-version = "1.97"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -15,3 +15,6 @@ tauri-build = { version = "~2.8", features = [] }
 serde_json = "1"
 tauri = { version = "~2.13", features = [] }
 tauri-extensions = { path = "../..", features = ["webview", "native-ui"] }
+
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-snap-layout = "1.0.9"

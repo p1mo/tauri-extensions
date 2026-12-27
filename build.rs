@@ -4,6 +4,7 @@ fn main() {
     {
         tauri_plugin::Builder::new(&[
             "show_window",
+            "window_action",
             "emit",
             "open_webview",
             "open_native",

@@ -50,6 +50,25 @@ impl Rect {
         }
     }
 
+    pub(crate) fn subtract(self, hole: Self, out: &mut Vec<Self>) {
+        let Some(cut) = self.intersect(hole) else {
+            out.push(self);
+            return;
+        };
+        let bottom = cut.y + cut.height;
+        let right = cut.x + cut.width;
+        for r in [
+            Self::new(self.x, self.y, self.width, cut.y - self.y),
+            Self::new(self.x, bottom, self.width, self.y + self.height - bottom),
+            Self::new(self.x, cut.y, cut.x - self.x, cut.height),
+            Self::new(right, cut.y, self.x + self.width - right, cut.height),
+        ] {
+            if r.width > 0. && r.height > 0. {
+                out.push(r);
+            }
+        }
+    }
+
     /// Shrink by padding. The result may be zero-sized.
     pub fn inset(self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
         Self::new(

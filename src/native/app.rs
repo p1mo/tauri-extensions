@@ -13,21 +13,69 @@ use crate::windows::{ContentMode, WindowConfig};
 
 /// A native UI window that can render and take input without a display server.
 pub struct NativeApp {
+    #[cfg(target_os = "ios")]
+    pub(super) light_status_bar: bool,
     config: WindowConfig,
     ui: Interface,
 }
 
 /// Builder for [`NativeApp`].
 pub struct NativeAppBuilder {
+    #[cfg(target_os = "ios")]
+    pub(super) light_status_bar: bool,
     config: WindowConfig,
     background: Color,
     content: Option<El>,
 }
 
 impl NativeApp {
+    /// Visible window controls in logical frame coordinates after layout.
+    pub fn window_regions(&mut self) -> Result<Vec<(super::WindowAction, Rect)>> {
+        self.ui.ensure()?;
+        let mut regions = Vec::new();
+        for (index, node) in self.ui.nodes.iter().enumerate() {
+            let Some(action) = node.chrome else { continue };
+            let rect = self.ui.geoms[index].clip;
+            if rect.width <= 0. || rect.height <= 0. {
+                continue;
+            }
+            if action != super::WindowAction::Drag {
+                regions.push((action, rect));
+                continue;
+            }
+            // Transparent drag overlays must not cover nested buttons or fields.
+            let mut pieces = vec![rect];
+            let mut stack = node.children.clone();
+            while let Some(child) = stack.pop() {
+                let item = &self.ui.nodes[child];
+                if item.focusable
+                    || item.on_drag.is_some()
+                    || item.chrome.is_some()
+                    || matches!(
+                        item.kind,
+                        super::style::LayoutKind::Button | super::style::LayoutKind::Scroll
+                    )
+                {
+                    let hole = self.ui.geoms[child].clip;
+                    let mut visible = Vec::new();
+                    for piece in pieces {
+                        piece.subtract(hole, &mut visible);
+                    }
+                    pieces = visible;
+                } else {
+                    stack.extend_from_slice(&item.children);
+                }
+            }
+            regions.extend(pieces.into_iter().map(|r| (action, r)));
+        }
+        Ok(regions)
+    }
+
     /// Start a builder. The window id defaults to `"main"` and the content mode is native.
     pub fn builder() -> NativeAppBuilder {
         NativeAppBuilder {
+            #[cfg(target_os = "ios")]
+            light_status_bar: false,
             config: WindowConfig::new("main")
                 .content_mode(ContentMode::Native)
                 .size(960.0, 600.0),
@@ -155,6 +203,25 @@ impl NativeApp {
 }
 
 impl NativeAppBuilder {
+    /// Prefer light iOS status-bar content over dark application backgrounds.
+    #[cfg(target_os = "ios")]
+    pub fn ios_light_status_bar(mut self, enabled: bool) -> Self {
+        self.light_status_bar = enabled;
+        self
+    }
+
+    /// Request Windows 11 rounded corners on the standalone presenter.
+    pub fn rounded_corners(mut self, enabled: bool) -> Self {
+        self.config.rounded_corners = enabled;
+        self
+    }
+
+    /// Overlay native macOS traffic lights on the standalone presenter.
+    pub fn macos_traffic_lights(mut self, enabled: bool) -> Self {
+        self.config.traffic_lights = enabled;
+        self
+    }
+
     /// Window id.
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.config.id = id.into();
@@ -209,6 +276,8 @@ impl NativeAppBuilder {
             engine,
         )?;
         Ok(NativeApp {
+            #[cfg(target_os = "ios")]
+            light_status_bar: self.light_status_bar,
             config: self.config,
             ui,
         })
@@ -268,6 +337,60 @@ mod tests {
         assert!(near(a.width, 50.0) && near(a.height, 30.0), "{a:?}");
         assert!(near(b.x, 50.0) && near(b.y, 0.0), "{b:?}");
         assert!(near(c.x, 0.0) && near(c.y, 30.0), "{c:?}");
+    }
+
+    #[test]
+    fn draggable_container_leaves_controls_interactive() {
+        let mut app = NativeApp::builder()
+            .size(420., 120.)
+            .content(
+                row()
+                    .window_drag()
+                    .padding(10.)
+                    .child(button("Run").id("run").on_click(|ui| {
+                        ui.set_value("clicked", Value::Bool(true));
+                    }))
+                    .child(text_input("Edit").id("field")),
+            )
+            .build()
+            .unwrap();
+        let regions = app.window_regions().unwrap();
+        assert!(regions.iter().any(|(_, r)| r.contains(2., 2.)));
+        for id in ["run", "field"] {
+            let (x, y) = app.rect_of(id).unwrap().unwrap().center();
+            assert!(regions.iter().all(|(_, r)| !r.contains(x, y)));
+            app.click_at(x, y).unwrap();
+        }
+        app.key(Key::Char('X')).unwrap();
+        assert_eq!(app.text_of("field"), Some("X"));
+        assert_eq!(app.value("clicked").and_then(Value::as_bool), Some(true));
+    }
+
+    #[test]
+    fn window_controls_follow_layout_without_ids() {
+        use crate::native::{fraction, WindowAction};
+        let mut app = NativeApp::builder()
+            .size(200., 100.)
+            .content(
+                row()
+                    .child(
+                        text("Drag")
+                            .width(fraction(0.5))
+                            .height(px(30.))
+                            .window_drag(),
+                    )
+                    .child(block().width(px(40.)).height(px(30.)).snaplayouts()),
+            )
+            .build()
+            .unwrap();
+        let regions = app.window_regions().unwrap();
+        assert_eq!(regions[0].0, WindowAction::Drag);
+        assert_eq!(
+            regions[1],
+            (WindowAction::Snap, Rect::new(100., 0., 40., 30.))
+        );
+        app.resize(400., 100.).unwrap();
+        assert_eq!(app.window_regions().unwrap()[1].1.x, 200.);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! Either side can open the other and both see the same events. The session
 //! does not start an event loop. A Tauri plugin drains [`HostAction`]s and
-//! creates the OS windows. [`crate::native::run`] does not: it already owns a
+//! creates the OS windows. `native::run` does not: it already owns a
 //! `winit` loop, and Tauri cannot share that thread.
 //!
 //! Inside a Tauri process a native window is a Tauri window whose pixels come
@@ -109,6 +109,8 @@ struct Inner {
     /// values into raw pointers) and stays on the thread that created it.
     #[cfg(feature = "native-ui")]
     frames: HashMap<String, Vec<u8>>,
+    #[cfg(feature = "native-ui")]
+    regions: HashMap<String, serde_json::Value>,
 }
 
 /// Shared native and WebView state.
@@ -141,6 +143,8 @@ impl Session {
                 scenes: HashMap::new(),
                 #[cfg(feature = "native-ui")]
                 frames: HashMap::new(),
+                #[cfg(feature = "native-ui")]
+                regions: HashMap::new(),
             })),
         }
     }
@@ -257,6 +261,9 @@ impl Session {
         let build =
             {
                 let guard = self.lock()?;
+                if guard.windows.get(&config.id).is_ok() {
+                    return Err(Error::WindowExists(config.id));
+                }
                 guard.scenes.get(scene).cloned().ok_or_else(|| {
                     Error::Native(format!("native scene '{scene}' is not registered"))
                 })?
@@ -265,11 +272,16 @@ impl Session {
         app.attach(self.link(&config.id));
         let id = config.id.clone();
         let title = config.title.clone();
-        self.remember_frame(&id, &mut app)?;
-        self.insert_native(&id, app)?;
+        // Claim the id before storing anything under it, so a duplicate cannot
+        // overwrite a live window.
+        self.lock()?.windows.create(config)?;
+        if let Err(err) = self.remember_frame(&id, &mut app) {
+            self.lock()?.windows.close(&id)?;
+            return Err(err);
+        }
+        self.insert_native(&id, app);
         {
             let mut guard = self.lock()?;
-            guard.windows.create(config)?;
             guard.actions.push_back(HostAction::OpenNative(id.clone()));
         }
         emit_on(
@@ -313,17 +325,9 @@ impl Session {
             PointerPhase::Scroll { dy } => app.scroll_at(x, y, dy),
         };
         let requested = app.close_requested();
-        self.remember_frame(id, &mut app)?;
-        self.insert_native(id, app)?;
+        let kept = self.finish_native(id, app);
         result?;
-        if requested {
-            let _ = self.close(
-                Origin::Native {
-                    window: id.to_string(),
-                },
-                id,
-            );
-        }
+        self.close_if_requested(id, kept? && requested);
         Ok(())
     }
 
@@ -337,44 +341,31 @@ impl Session {
         let mut app = self.take_native(id)?;
         let result = app.key(key);
         let requested = app.close_requested();
-        self.remember_frame(id, &mut app)?;
-        self.insert_native(id, app)?;
+        let kept = self.finish_native(id, app);
         result?;
-        if requested {
-            let _ = self.close(
-                Origin::Native {
-                    window: id.to_string(),
-                },
-                id,
-            );
-        }
+        self.close_if_requested(id, kept? && requested);
         Ok(())
     }
 
     /// Update the tracked size. A native tree on this thread relayouts and
     /// caches a new PNG. Non-resizable windows keep their current size.
     pub fn resize(&self, id: &str, width: f32, height: f32) -> Result<()> {
-        let mode = {
+        let config = {
             let mut guard = self.lock()?;
             guard.windows.set_size(id, width, height)?;
-            guard.windows.get(id)?.config.content_mode
+            guard.windows.get(id)?.config.clone()
         };
         #[cfg(feature = "native-ui")]
-        if mode == ContentMode::Native {
+        if config.content_mode == ContentMode::Native && config.resizable {
             if let Some(mut app) = self.borrow_native(id) {
-                let result = app.resize(width, height);
-                let remembered = if result.is_ok() {
-                    self.remember_frame(id, &mut app)
-                } else {
-                    Ok(())
-                };
-                self.insert_native(id, app)?;
+                // Use the tracked size, which honours the min and max limits.
+                let result = app.resize(config.width, config.height);
+                self.finish_native(id, app)?;
                 result?;
-                remembered?;
             }
         }
         #[cfg(not(feature = "native-ui"))]
-        let _ = mode;
+        let _ = config;
         Ok(())
     }
 
@@ -428,10 +419,22 @@ impl Session {
     ) -> Result<T> {
         let mut app = self.take_native(id)?;
         let value = f(&mut app);
-        let remembered = self.remember_frame(id, &mut app);
-        self.insert_native(id, app)?;
-        remembered?;
+        self.finish_native(id, app)?;
         Ok(value)
+    }
+
+    #[cfg(all(feature = "webview", feature = "native-ui"))]
+    pub(crate) fn regions(&self, id: &str) -> Result<serde_json::Value> {
+        Ok(self.lock()?.regions.get(id).cloned().unwrap_or_default())
+    }
+
+    #[cfg(all(feature = "native-ui", feature = "webview"))]
+    pub(crate) fn cached_frame(&self, id: &str) -> Result<Vec<u8>> {
+        self.lock()?
+            .frames
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error::Native(format!("No frame for {id}")))
     }
 
     /// PNG of the current native frame.
@@ -440,22 +443,9 @@ impl Session {
     /// last rendered bytes otherwise.
     #[cfg(feature = "native-ui")]
     pub fn frame_png(&self, id: &str) -> Result<Vec<u8>> {
-        {
-            let guard = self.lock()?;
-            guard.windows.get(id)?;
-        }
-        if let Some(mut app) = self.borrow_native(id) {
-            let rendered = app.render().and_then(|frame| frame.png_bytes());
-            let png = match rendered {
-                Ok(png) => png,
-                Err(err) => {
-                    self.insert_native(id, app)?;
-                    return Err(err);
-                }
-            };
-            self.lock()?.frames.insert(id.to_string(), png.clone());
-            self.insert_native(id, app)?;
-            return Ok(png);
+        self.lock()?.windows.get(id)?;
+        if let Some(app) = self.borrow_native(id) {
+            self.finish_native(id, app)?;
         }
         self.lock()?
             .frames
@@ -484,7 +474,7 @@ impl Session {
     }
 
     #[cfg(feature = "native-ui")]
-    fn insert_native(&self, id: &str, app: crate::native::NativeApp) -> Result<()> {
+    fn insert_native(&self, id: &str, app: crate::native::NativeApp) {
         let slot = self.slot();
         TREES.with(|trees| {
             trees
@@ -493,7 +483,38 @@ impl Session {
                 .or_default()
                 .insert(id.to_string(), app);
         });
-        Ok(())
+    }
+
+    /// Return a borrowed tree and refresh its cached frame.
+    ///
+    /// A callback may have closed the window, or reopened the id, while the
+    /// tree was out. The old tree is dropped then and `false` is returned.
+    #[cfg(feature = "native-ui")]
+    fn finish_native(&self, id: &str, mut app: crate::native::NativeApp) -> Result<bool> {
+        let slot = self.slot();
+        let replaced = TREES.with(|trees| {
+            trees
+                .borrow()
+                .get(&slot)
+                .is_some_and(|map| map.contains_key(id))
+        });
+        if replaced || self.lock()?.windows.get(id).is_err() {
+            return Ok(false);
+        }
+        let painted = self.remember_frame(id, &mut app);
+        self.insert_native(id, app);
+        painted.map(|()| true)
+    }
+
+    #[cfg(feature = "native-ui")]
+    fn close_if_requested(&self, id: &str, requested: bool) {
+        if requested {
+            let origin = Origin::Native {
+                window: id.to_string(),
+            };
+            // Already closed is the outcome that was asked for.
+            let _ = self.close(origin, id);
+        }
     }
 
     #[cfg(feature = "native-ui")]
@@ -506,13 +527,36 @@ impl Session {
         });
         if let Ok(mut guard) = self.inner.lock() {
             guard.frames.remove(id);
+            guard.regions.remove(id);
         }
     }
 
     #[cfg(feature = "native-ui")]
     fn remember_frame(&self, id: &str, app: &mut crate::native::NativeApp) -> Result<()> {
         let png = app.render()?.png_bytes()?;
-        self.lock()?.frames.insert(id.to_string(), png);
+        let regions = app
+            .window_regions()?
+            .into_iter()
+            .map(|(action, r)| {
+                serde_json::json!([
+                    match action {
+                        crate::native::WindowAction::Snap => "snap",
+                        crate::native::WindowAction::Drag => "drag",
+                        crate::native::WindowAction::Minimize => "minimize",
+                        crate::native::WindowAction::Close => "close",
+                    },
+                    r.x,
+                    r.y,
+                    r.width,
+                    r.height
+                ])
+            })
+            .collect::<Vec<_>>();
+        let mut guard = self.lock()?;
+        guard
+            .regions
+            .insert(id.to_string(), serde_json::Value::Array(regions));
+        guard.frames.insert(id.to_string(), png);
         Ok(())
     }
 
@@ -625,6 +669,13 @@ fn emit_on(
         guard
             .actions
             .push_back(HostAction::Broadcast(event.clone()));
+        // Without a host that drains them, old broadcasts would pile up forever.
+        let is_broadcast = |action: &HostAction| matches!(action, HostAction::Broadcast(_));
+        if guard.actions.iter().filter(|a| is_broadcast(a)).count() > EVENT_CAP {
+            if let Some(oldest) = guard.actions.iter().position(is_broadcast) {
+                guard.actions.remove(oldest);
+            }
+        }
         (event, guard.handlers.clone())
     };
     for handler in handlers {
@@ -667,77 +718,7 @@ pub fn shell_html(id: &str) -> Result<String> {
             "window id '{id}' cannot be used in a shell url"
         )));
     }
-    let id_json = serde_json::to_string(id)?;
-    Ok(format!(
-        r#"<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>native</title>
-<style>
-html,body{{margin:0;height:100%;background:#101418;overflow:hidden}}
-img{{width:100%;height:100%;display:block;object-fit:fill;user-select:none}}
-</style>
-</head>
-<body>
-<img id="frame" alt="" draggable="false">
-<script>
-const id = {id_json};
-const img = document.getElementById("frame");
-let since = 0;
-function paint() {{
-  img.src = "/frame/" + encodeURIComponent(id) + "?t=" + Date.now();
-}}
-function invoke(cmd, args) {{
-  const api = window.__TAURI_INTERNALS__;
-  if (!api || !api.invoke) return Promise.resolve();
-  return api.invoke("plugin:tauri-extensions|" + cmd, args);
-}}
-function local(ev) {{
-  const rect = img.getBoundingClientRect();
-  const sx = img.naturalWidth && rect.width ? img.naturalWidth / rect.width : 1;
-  const sy = img.naturalHeight && rect.height ? img.naturalHeight / rect.height : 1;
-  return {{ x: (ev.clientX - rect.left) * sx, y: (ev.clientY - rect.top) * sy }};
-}}
-function pointer(phase, ev, dy) {{
-  const p = local(ev);
-  invoke("pointer", {{ id, x: p.x, y: p.y, phase, dy: dy || 0 }}).then(paint);
-}}
-img.addEventListener("pointerdown", (ev) => pointer("down", ev));
-img.addEventListener("pointerup", (ev) => pointer("up", ev));
-let lastMove = 0;
-img.addEventListener("pointermove", (ev) => {{
-  const now = Date.now();
-  if (!ev.buttons && now - lastMove < 32) return;
-  lastMove = now;
-  pointer("move", ev);
-}});
-img.addEventListener("wheel", (ev) => {{ ev.preventDefault(); pointer("scroll", ev, ev.deltaY); }}, {{ passive: false }});
-window.addEventListener("keydown", (ev) => {{
-  invoke("key", {{ id, key: ev.key }}).then(paint);
-}});
-let resizeTimer = 0;
-window.addEventListener("resize", () => {{
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(paint, 40);
-}});
-function poll() {{
-  fetch("/events?since=" + since)
-    .then((res) => res.json())
-    .then((body) => {{
-      if (body && body.cursor) since = body.cursor;
-      if (body && body.events && body.events.length) paint();
-    }})
-    .catch(() => {{}})
-    .then(() => setTimeout(poll, 90));
-}}
-paint();
-poll();
-</script>
-</body>
-</html>
-"#
-    ))
+    Ok(include_str!("shell.html").replace("__WINDOW_ID__", &serde_json::to_string(id)?))
 }
 
 /// Ids that can appear in a shell path.

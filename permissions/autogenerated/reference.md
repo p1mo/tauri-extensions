@@ -1,3 +1,17 @@
+## Default Permission
+
+Show a window, open either kind of window, and share events.
+
+#### This default permission set includes the following:
+
+- `allow-show-window`
+- `allow-window-action`
+- `allow-emit`
+- `allow-open-webview`
+- `allow-open-native`
+- `allow-pointer`
+- `allow-key`
+
 ## Permission Table
 
 <table>
@@ -166,12 +180,25 @@ Denies the show_window command without any pre-configured scope.
 <tr>
 <td>
 
-`tauri-extensions:default`
+`tauri-extensions:allow-window-action`
 
 </td>
 <td>
 
-Show a window, open either kind of window, and share events.
+Enables the window_action command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`tauri-extensions:deny-window-action`
+
+</td>
+<td>
+
+Denies the window_action command without any pre-configured scope.
 
 </td>
 </tr>
