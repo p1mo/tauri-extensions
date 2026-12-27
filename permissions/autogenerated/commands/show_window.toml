@@ -1,61 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
 "$schema" = "../../schemas/schema.json"
 
 [[permission]]
 identifier = "allow-show-window"
-description = "Allows the show_window command without any pre-configured scope."
+description = "Enables the show_window command without any pre-configured scope."
 commands.allow = ["show_window"]
 
 [[permission]]
 identifier = "deny-show-window"
 description = "Denies the show_window command without any pre-configured scope."
 commands.deny = ["show_window"]
-
-[[permission]]
-identifier = "allow-emit"
-description = "Allows a window to publish a shared event."
-commands.allow = ["emit"]
-
-[[permission]]
-identifier = "deny-emit"
-description = "Denies publishing a shared event."
-commands.deny = ["emit"]
-
-[[permission]]
-identifier = "allow-open-webview"
-description = "Allows opening a WebView window."
-commands.allow = ["open_webview"]
-
-[[permission]]
-identifier = "deny-open-webview"
-description = "Denies opening a WebView window."
-commands.deny = ["open_webview"]
-
-[[permission]]
-identifier = "allow-open-native"
-description = "Allows opening a native scene."
-commands.allow = ["open_native"]
-
-[[permission]]
-identifier = "deny-open-native"
-description = "Denies opening a native scene."
-commands.deny = ["open_native"]
-
-[[permission]]
-identifier = "allow-pointer"
-description = "Allows forwarding pointer events to a native window."
-commands.allow = ["pointer"]
-
-[[permission]]
-identifier = "deny-pointer"
-description = "Denies forwarding pointer events to a native window."
-commands.deny = ["pointer"]
-
-[[permission]]
-identifier = "allow-key"
-description = "Allows forwarding key events to a native window."
-commands.allow = ["key"]
-
-[[permission]]
-identifier = "deny-key"
-description = "Denies forwarding key events to a native window."
-commands.deny = ["key"]

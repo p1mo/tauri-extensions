@@ -41,6 +41,8 @@ Default features: `router`, `windows`, `themes`, `templates`, `native-ui`.
 cargo run --example native_counter --features native-ui
 cargo run --example window_state --features windows
 cargo run --example router_demo --features router
+
+cargo run --manifest-path examples/shared-session/Cargo.toml
 ```
 
 ## Both windows, one session

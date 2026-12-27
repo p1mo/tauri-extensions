@@ -295,6 +295,66 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the emit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-emit",
+          "markdownDescription": "Enables the emit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the emit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-emit",
+          "markdownDescription": "Denies the emit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the key command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-key",
+          "markdownDescription": "Enables the key command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the key command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-key",
+          "markdownDescription": "Denies the key command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_native command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-native",
+          "markdownDescription": "Enables the open_native command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_native command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-native",
+          "markdownDescription": "Denies the open_native command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_webview command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-webview",
+          "markdownDescription": "Enables the open_webview command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_webview command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-webview",
+          "markdownDescription": "Denies the open_webview command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pointer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pointer",
+          "markdownDescription": "Enables the pointer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pointer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pointer",
+          "markdownDescription": "Denies the pointer command without any pre-configured scope."
+        },
+        {
           "description": "Enables the show_window command without any pre-configured scope.",
           "type": "string",
           "const": "allow-show-window",
@@ -307,22 +367,10 @@
           "markdownDescription": "Denies the show_window command without any pre-configured scope."
         },
         {
-          "description": "This enables window minimize, toggle-maximize, close commands.\n#### This permission set includes:\n\n- `core:window:allow-show`",
+          "description": "Show a window, open either kind of window, and share events.\n#### This permission set includes:\n\n- `allow-show-window`\n- `allow-emit`\n- `allow-open-webview`\n- `allow-open-native`\n- `allow-pointer`\n- `allow-key`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "This enables window minimize, toggle-maximize, close commands.\n#### This permission set includes:\n\n- `core:window:allow-show`"
-        },
-        {
-          "description": "Enables the show_window command.",
-          "type": "string",
-          "const": "allow-show-window-js",
-          "markdownDescription": "Enables the show_window command."
-        },
-        {
-          "description": "Denies the show_window command.",
-          "type": "string",
-          "const": "deny-show-window-js",
-          "markdownDescription": "Denies the show_window command."
+          "markdownDescription": "Show a window, open either kind of window, and share events.\n#### This permission set includes:\n\n- `allow-show-window`\n- `allow-emit`\n- `allow-open-webview`\n- `allow-open-native`\n- `allow-pointer`\n- `allow-key`"
         }
       ]
     }
